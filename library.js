@@ -23,7 +23,7 @@
 
     function companionToToken(ch, idx, center) {
         const st = ch.st || ch.stats || {};
-        const g = k => Number(st[k] ?? st[k.toLowerCase()] ?? 5);
+        const g = k => { const v = Number(st[k] ?? st[k.toLowerCase()] ?? 5); return Number.isFinite(v) ? Math.max(-10, Math.min(99, Math.round(v))) : 5; };
         const lv = Math.max(1, Number(ch.lv ?? ch.level ?? 1));
         const hpA = Array.isArray(ch.hp) ? ch.hp : [ch.hp, ch.hp];
         const mpA = Array.isArray(ch.mp) ? ch.mp : [ch.mp, ch.mp];
@@ -41,13 +41,18 @@
         // เก็บรายการ eq/ab/mg/bag/buff ตามไฟล์เดิมทุกฟิลด์ (d, u, ck, c ...) ไว้ใน cx เพื่อกดใช้ในแมพและส่งออกกลับได้ครบ
         const jc = v => JSON.parse(JSON.stringify(v));
         const lst = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x === 'object').map(jc);
-        const KNOWN = ['id', 'name', 'faction', 'class', 'charClass', 'color', 'gold', 'ac', 'def', 'eq', 'ab', 'mg', 'buff', 'bag', 'cap', 'img', 'hp', 'mp', 'st', 'stats', 'lv', 'level', 'autoTraits'];
+        const KNOWN = ['id', 'name', 'faction', 'class', 'charClass', 'color', 'gold', 'ac', 'def', 'eq', 'ab', 'mg', 'buff', 'bag', 'cap', 'img', 'hp', 'mp', 'st', 'stats', 'lv', 'level', 'autoTraits', 'acMod', 'defMod', 'combat', 'appVersion'];
         const extra = {};
         Object.keys(ch).forEach(k => { if (!KNOWN.includes(k)) extra[k] = jc(ch[k]); });
-        const cx = {
+        const m = v => Math.max(-20, Math.min(50, Math.round(Number(v) || 0)));
+        const fin = v => v != null && Number.isFinite(Number(v));
+        const cx = {   // acMod/defMod: ใช้ค่าในไฟล์ ถ้าไม่มีแต่มี ac/def รวม ให้ย้อนคำนวณทีหลัง (แบบเดียวกับ Companion)
             eq: lst(ch.eq), ab: lst(ch.ab), mg: lst(ch.mg), bag: lst(ch.bag), buff: lst(ch.buff),
-            def: Number(ch.def) || 0, gold: Number(ch.gold) || 0,
-            autoTraits: ch.autoTraits == null ? null : jc(ch.autoTraits), extra
+            gold: Math.max(0, Math.min(9999999, Math.round(Number(ch.gold)) || 0)),
+            acMod: ch.acMod != null ? m(ch.acMod) : null, defMod: ch.defMod != null ? m(ch.defMod) : null,
+            _acFile: ch.acMod == null && fin(ch.ac) ? Math.round(Number(ch.ac)) : undefined,
+            _defFile: ch.defMod == null && fin(ch.def) ? Math.round(Number(ch.def)) : undefined,
+            extra
         };
         const faction = normFaction(ch.faction);
         const avatar = (ch.img && String(ch.img).trim()) || null;
@@ -91,9 +96,9 @@
         if (cx) {   // ฟิลด์จาก Companion v1.6: ส่งกลับครบ (ac เป็นค่าฐาน — โบนัสจากบัฟคำนวณใหม่ตอนเปิด)
             const jc = v => JSON.parse(JSON.stringify(v));
             o.ab = jc(cx.ab); o.mg = jc(cx.mg); o.bag = jc(cx.bag); o.buff = jc(cx.buff); o.eq = jc(cx.eq);
-            o.def = Number(cx.def) || 0; o.gold = Number(cx.gold) || 0;
-            o.ac = t.baseAc != null ? t.baseAc : t.ac;
-            if (cx.autoTraits != null) o.autoTraits = jc(cx.autoTraits);
+            o.gold = Math.max(0, Math.min(9999999, Math.round(Number(cx.gold)) || 0));
+            const X = window.mapddCx;   // ac/def ส่งเป็นค่ารวม + acMod/defMod และ autoTraits คำนวณใหม่ (เหมือนที่ Companion ส่งออก)
+            if (X) { const cb = X.calc(t); o.ac = cb.ac; o.def = cb.def; o.acMod = cx.acMod || 0; o.defMod = cx.defMod || 0; o.autoTraits = X.autoTraits(t); }
             Object.keys(cx.extra || {}).forEach(k => { if (!(k in o)) o[k] = jc(cx.extra[k]); });
         }
         return o;
