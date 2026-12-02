@@ -33,6 +33,8 @@
         const t = state.tokens.find(x => x.id === id); if (!t) return;
         if (reveal(t)) { renderAll(); saveToLocalStorage(); } else showToast('ไม่มีเงาทึบให้เปิดรอบหมุดนี้ (หรือค่าช่องเป็น 0)');
     };
+    // [ออนไลน์] เรียกตรง ๆ หลังผู้เล่นย้ายหมุดจากเครื่องอื่น (ปกติเงาเปิดตอนปล่อยเมาส์ของเครื่อง DM)
+    window.mapddRevealToken = t => { if (on && reveal(t)) { renderAll(); saveToLocalStorage(); return true; } return false; };
     window.mapddRevealAllNow = () => {
         let any = false; state.tokens.forEach(t => { if (reveal(t)) any = true; });
         if (any) { renderAll(); saveToLocalStorage(); showToast('เปิดเงารอบหมุดตามกำแพง/ประตูแล้ว'); } else showToast('ไม่มีเงาทึบให้เปิดเพิ่ม');

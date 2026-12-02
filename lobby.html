@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>D&D Battle Map — ล็อบบี้</title>
+    <style>
+        :root { --bg:#0b0e14; --panel:#131823; --card:#1a2232; --line:#28334a; --gold:#f59e0b; --text:#e2e8f0; --mute:#94a3b8; }
+        * { box-sizing: border-box; }
+        body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font-family: Prompt, 'Noto Sans Thai', system-ui, sans-serif; display:flex; align-items:center; justify-content:center; padding:16px; }
+        .wrap { width:100%; max-width:860px; }
+        h1 { margin:0 0 4px; font-size:24px; color:var(--gold); letter-spacing:.04em; }
+        .sub { color:var(--mute); font-size:13px; margin:0 0 14px; }
+        .row { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+        @media (max-width:700px) { .row { grid-template-columns:1fr; } }
+        .card { background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:16px; }
+        h2 { margin:0 0 8px; font-size:16px; }
+        label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
+        input, select { width:100%; background:var(--bg); border:1px solid var(--line); color:#fff; border-radius:12px; padding:11px 12px; font-size:15px; font-family:inherit; }
+        input:focus, select:focus { outline:none; border-color:var(--gold); }
+        .btn { display:block; width:100%; margin-top:12px; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:15px; font-weight:600; font-family:inherit; cursor:pointer; }
+        .btn.primary { background:var(--gold); color:#0b0e14; border-color:var(--gold); }
+        .err { color:#fca5a5; font-size:13px; min-height:18px; margin-top:8px; }
+        .status { font-size:12px; margin-bottom:12px; padding:8px 12px; border-radius:12px; border:1px solid var(--line); background:var(--panel); }
+        .status.bad { border-color:#9f1239; color:#fda4af; } .status.ok { color:#86efac; }
+        .recent { margin-top:14px; } .recent a { display:flex; justify-content:space-between; gap:8px; padding:9px 12px; margin-top:6px; background:var(--card); border:1px solid var(--line); border-radius:12px; color:var(--text); text-decoration:none; font-size:14px; }
+        .recent small { color:var(--mute); }
+        .soon { margin-top:14px; font-size:12px; color:#64748b; }
+    </style>
+</head>
+<body>
+    <div class="wrap">
+        <h1>D&D BATTLE MAP</h1>
+        <p class="sub">ห้องออนไลน์ — DM สร้างห้อง เพื่อนเข้าด้วยรหัส</p>
+        <div id="status" class="status">กำลังตรวจสอบเซิร์ฟเวอร์...</div>
+        <label style="margin-top:0">ชื่อที่แสดง (ใช้ทั้งตอนเป็น DM และผู้เล่น)</label>
+        <input id="name" maxlength="24" placeholder="เช่น Mira" style="margin-bottom:14px">
+        <div class="row">
+            <div class="card">
+                <h2>🎲 สร้างห้อง (DM)</h2>
+                <label>ชื่อห้อง</label><input id="rName" maxlength="40" value="ห้องผจญภัย">
+                <label>ผู้เล่นสูงสุด</label><select id="rMax"><option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option><option>8</option><option>10</option><option>12</option></select>
+                <label>การเข้าห้อง</label><select id="rPol"><option value="approve">DM อนุมัติทีละคน (แนะนำ)</option><option value="open">ใส่รหัสถูกก็เข้าได้เลย</option></select>
+                <label>รหัสผ่านห้อง (ไม่บังคับ)</label><input id="rPw" maxlength="64">
+                <button class="btn primary" id="create">สร้างห้องและเข้าโต๊ะ DM</button>
+            </div>
+            <div class="card">
+                <h2>🧙 เข้าห้อง (ผู้เล่น)</h2>
+                <label>รหัสห้อง</label><input id="jCode" maxlength="6" autocomplete="off" placeholder="เช่น K7M2QX" style="letter-spacing:.3em;text-transform:uppercase;font-weight:700">
+                <label>รหัสผ่านห้อง (ถ้ามี)</label><input id="jPw" maxlength="64" type="password">
+                <div class="err" id="err"></div>
+                <button class="btn primary" id="join">เข้าห้อง</button>
+                <div class="recent" id="recent"></div>
+            </div>
+        </div>
+        <p class="soon">เร็ว ๆ นี้: สมัครสมาชิก · คลังตัวละครของฉัน · ห้องของฉัน</p>
+    </div>
+    <script>
+        (function () {
+            const $ = id => document.getElementById(id);
+            const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            try { $('name').value = localStorage.getItem('mapdd_name') || ''; } catch (e) { }
+            const nameOk = () => { const n = $('name').value.trim().slice(0, 24); if (!n) { $('err').textContent = 'ใส่ชื่อที่แสดงก่อน'; $('name').focus(); return null; } try { localStorage.setItem('mapdd_name', n); } catch (e) { } return n; };
+            fetch('healthz').then(r => r.ok ? r.text() : Promise.reject()).then(t => { if (t.trim() !== 'ok') throw 0; $('status').textContent = '● เซิร์ฟเวอร์ห้องพร้อมใช้งาน'; $('status').className = 'status ok'; })
+                .catch(() => { $('status').textContent = '● หน้านี้ไม่ได้เปิดจากเซิร์ฟเวอร์ห้อง (เช่น เปิดจาก GitHub Pages) จึงสร้าง/เข้าห้องไม่ได้ ใช้แอปแบบออฟไลน์ได้ตามปกติที่ index.html'; $('status').className = 'status bad'; });
+            $('create').onclick = () => {
+                const n = nameOk(); if (!n) return;
+                try { sessionStorage.setItem('mapdd_host_req', JSON.stringify({ name: $('rName').value.trim() || 'ห้องผจญภัย', max: Number($('rMax').value), policy: $('rPol').value, password: $('rPw').value })); } catch (e) { }
+                location.href = 'index.html?host=1';
+            };
+            $('join').onclick = () => {
+                const n = nameOk(); if (!n) return;
+                const c = $('jCode').value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+                if (c.length !== 6) { $('err').textContent = 'รหัสห้องต้องมี 6 ตัวอักษร'; return; }
+                try { sessionStorage.setItem('mapdd_join_pw', $('jPw').value); } catch (e) { }
+                location.href = 'player.html?room=' + c;
+            };
+            try {
+                const a = JSON.parse(localStorage.getItem('mapdd_recent')) || [];
+                if (a.length) $('recent').innerHTML = '<label>ห้องล่าสุด</label>' + a.map(x => `<a href="${x.role === 'dm' ? 'index.html' : 'player.html?room=' + encodeURIComponent(x.code)}"><span>${esc(x.name || x.code)} <small>${esc(x.code)}</small></span><small>${x.role === 'dm' ? 'DM' : 'ผู้เล่น'}</small></a>`).join('');
+            } catch (e) { }
+        })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+services:
+  battlemap:
+    build: .
+    container_name: dnd-battlemap
+    restart: unless-stopped
+    ports:
+      - "3000:3000"          # ถ้าจะเปิดผ่านอุโมงค์อย่างเดียว เปลี่ยนเป็น "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/data         # ห้อง/ผู้เล่น/ตำแหน่งหมุดล่าสุด อยู่หลังรีสตาร์ต
+    environment:
+      - MAX_ROOMS=50
+      - MAX_MSG_MB=12
+      - ROOM_TTL_H=48

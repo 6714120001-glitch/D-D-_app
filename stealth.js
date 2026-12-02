@@ -66,9 +66,13 @@
     document.addEventListener('touchstart', outside, { capture: true, passive: true });
     function checkTriggers() {
         if (!pre) { snap(); return; }
-        const gs = state.grid.size || 64, moved = state.tokens.filter(t => pre[t.id] !== undefined && pre[t.id] !== t.x + ',' + t.y);
+        const moved = state.tokens.filter(t => pre[t.id] !== undefined && pre[t.id] !== t.x + ',' + t.y);
         snap();
+        fireAmbush(moved);
+    }
+    function fireAmbush(moved) {   // moved = หมุดผู้เล่นที่เพิ่งเคลื่อนที่ (ใช้ทั้งตอนปล่อยเมาส์และตอนผู้เล่นออนไลน์ย้าย)
         if (!moved.length) return;
+        const gs = state.grid.size || 64;
         const fired = [];
         state.tokens.forEach(e => {
             if (e.stealth !== 'ambush') return;
@@ -79,6 +83,7 @@
         });
         if (fired.length) { renderAll(); saveToLocalStorage(); toast(`⚠️ ${fired.join(', ')} ถูกกระตุ้น! ปรากฏตัวบนแมพ`); }
     }
+    window.mapddAmbushCheck = fireAmbush;   // [ออนไลน์] เรียกตรง ๆ หลังผู้เล่นย้ายหมุดจากเครื่องอื่น
     ['mouseup', 'pointerup', 'touchend', 'touchcancel'].forEach(t => window.addEventListener(t, () => setTimeout(checkTriggers, 0), true));
 
     // ---------- การ์ดในแผงหมุด ----------

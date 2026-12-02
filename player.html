@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>D&D Battle Map — ผู้เล่น</title>
+    <style>
+        :root { --bg:#0b0e14; --panel:#131823; --card:#1a2232; --line:#28334a; --gold:#f59e0b; --text:#e2e8f0; --mute:#94a3b8; }
+        * { box-sizing: border-box; }
+        html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font-family: Prompt, 'Noto Sans Thai', system-ui, sans-serif; overflow:hidden; -webkit-user-select:none; user-select:none; }
+        #app { height:100%; display:flex; flex-direction:column; }
+        .center { flex:1; display:flex; align-items:center; justify-content:center; padding:16px; overflow:auto; }
+        .box { width:100%; max-width:420px; background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:18px; box-shadow:0 12px 40px rgba(0,0,0,.45); }
+        h1 { font-size:18px; margin:0 0 4px; color:var(--gold); }
+        p.sub { margin:0 0 12px; color:var(--mute); font-size:13px; }
+        label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
+        input, select { width:100%; background:var(--bg); border:1px solid var(--line); color:#fff; border-radius:12px; padding:11px 12px; font-size:15px; font-family:inherit; }
+        input:focus { outline:none; border-color:var(--gold); }
+        .btn { display:block; width:100%; margin-top:12px; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:15px; font-weight:600; font-family:inherit; cursor:pointer; }
+        .btn.primary { background:var(--gold); color:#0b0e14; border-color:var(--gold); }
+        .btn.small { display:inline-block; width:auto; margin:0; padding:7px 12px; font-size:13px; }
+        .btn:disabled { opacity:.45; cursor:not-allowed; }
+        .err { color:#fca5a5; font-size:13px; margin-top:10px; min-height:18px; }
+        .cards { display:grid; gap:8px; margin-top:8px; }
+        .tc { display:flex; align-items:center; gap:10px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:10px; text-align:left; color:var(--text); font-family:inherit; cursor:pointer; width:100%; }
+        .tc[disabled] { opacity:.45; cursor:not-allowed; }
+        .tc .av { width:44px; height:44px; border-radius:9999px; background:#1e293b; border:3px solid #10b981; display:flex; align-items:center; justify-content:center; font-size:22px; overflow:hidden; flex:0 0 auto; }
+        .tc .av img { width:100%; height:100%; object-fit:cover; }
+        .tc b { display:block; font-size:15px; } .tc span { font-size:12px; color:var(--mute); }
+        .spin { width:28px; height:28px; border:3px solid var(--line); border-top-color:var(--gold); border-radius:50%; animation:sp 1s linear infinite; margin:10px auto; }
+        @keyframes sp { to { transform:rotate(360deg); } }
+        #table { flex:1; display:none; flex-direction:column; min-height:0; }
+        .top { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel); border-bottom:1px solid var(--line); font-size:13px; flex-wrap:wrap; }
+        .top .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
+        .chip { padding:3px 8px; border-radius:9999px; background:var(--card); border:1px solid var(--line); font-size:12px; }
+        .chip.warn { border-color:#b45309; color:#fbbf24; } .chip.bad { border-color:#9f1239; color:#fda4af; }
+        #stage { position:relative; flex:1; min-height:0; background:radial-gradient(#1e293b 1px, transparent 1px) 0 0/24px 24px; touch-action:none; }
+        #cv { position:absolute; inset:0; width:100%; height:100%; display:block; }
+        .zoom { position:absolute; right:10px; bottom:12px; display:flex; flex-direction:column; gap:6px; }
+        .zoom button { width:44px; height:44px; border-radius:12px; border:1px solid var(--line); background:rgba(19,24,35,.92); color:var(--text); font-size:20px; cursor:pointer; }
+        .banner { position:absolute; left:50%; top:10px; transform:translateX(-50%); background:rgba(19,24,35,.95); border:1px solid #b45309; color:#fbbf24; padding:8px 14px; border-radius:12px; font-size:13px; display:none; z-index:3; max-width:92%; text-align:center; }
+        #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:rgba(19,24,35,.96); border:1px solid var(--line); padding:9px 16px; border-radius:12px; font-size:13px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:9; max-width:92%; text-align:center; }
+    </style>
+</head>
+<body>
+    <div id="app"></div>
+    <div id="toast"></div>
+    <script src="player.js?v=2.0.0"></script>
+</body>
+</html>
