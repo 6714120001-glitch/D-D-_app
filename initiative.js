@@ -31,11 +31,11 @@
         const vis = o => !window.mapddViewOf || window.mapddViewOf(tok(o.id)) !== 'none';   // หมุดที่ซ่อนอยู่ไม่ขึ้นในแถบ (กันชื่อรั่ว)
         const chips = S.order.filter(vis).map(o => {
             const t = tok(o.id), on = o.id === S.cur;
-            return `<div data-pick="${o.id}" class="shrink-0 flex items-center gap-1 rounded-xl border px-1.5 py-1 cursor-pointer ${on ? 'border-amber-400 bg-amber-500/20' : 'border-vtt-border bg-vtt-bg'}">
-                <span class="w-2.5 h-2.5 rounded-full" style="background:${t.color || '#64748b'}"></span>
+            return `<div data-pick="${escapeHtml(o.id)}" class="shrink-0 flex items-center gap-1 rounded-xl border px-1.5 py-1 cursor-pointer ${on ? 'border-amber-400 bg-amber-500/20' : 'border-vtt-border bg-vtt-bg'}">
+                <span class="w-2.5 h-2.5 rounded-full" style="background:${safeColor(t.color, '#64748b')}"></span>
                 <span class="text-[11px] font-semibold text-white max-w-[5.5rem] truncate">${escapeHtml(t.name)}</span>
-                <input data-init="${o.id}" type="number" value="${o.init}" class="w-9 bg-transparent text-center text-[11px] font-bold text-amber-400 focus:outline-none" title="ค่าริเริ่ม (แก้ได้)">
-                <button data-rm="${o.id}" class="text-slate-500 hover:text-rose-400 text-[11px]" title="เอาออกจากลำดับ">✕</button>
+                <input data-init="${escapeHtml(o.id)}" type="number" value="${o.init}" class="w-9 bg-transparent text-center text-[11px] font-bold text-amber-400 focus:outline-none" title="ค่าริเริ่ม (แก้ได้)">
+                <button data-rm="${escapeHtml(o.id)}" class="text-slate-500 hover:text-rose-400 text-[11px]" title="เอาออกจากลำดับ">✕</button>
             </div>`;
         }).join('');
         strip.innerHTML = `

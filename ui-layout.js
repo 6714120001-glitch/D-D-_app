@@ -133,7 +133,7 @@
             const row = document.createElement('div');
             row.className = 'flex items-center gap-2.5 bg-vtt-card border border-vtt-border rounded-xl p-2';
             const n = (c.tokens || []).length, f = Object.keys((c.fog && c.fog.cells) || {}).length;
-            row.innerHTML = `<div class="w-16 h-12 rounded-lg overflow-hidden ${ph} shrink-0">${c.thumb ? `<img alt="" src="${c.thumb}" class="w-full h-full object-cover">` : ''}</div>
+            row.innerHTML = `<div class="w-16 h-12 rounded-lg overflow-hidden ${ph} shrink-0">${safeImg(c.thumb) ? `<img alt="" src="${escapeHtml(safeImg(c.thumb))}" class="w-full h-full object-cover">` : ''}</div>
                 <div class="flex-1 min-w-0"><div class="text-xs font-bold text-white truncate"></div><div class="text-[10px] text-slate-400">หมุด ${n} · เงา ${f} ช่อง · ${fmtDate(c.savedAt)}</div></div>
                 <button data-a="load" class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold">โหลด</button>
                 <button data-a="del" class="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 text-[11px]">ลบ</button>`;

@@ -84,8 +84,28 @@ const CONDITIONS = [
     { id: 'unconscious', label: 'หมดสติ', icon: '💀', color: '#ef4444' }
 ];
 
+// ==================== ความปลอดภัยของข้อมูลที่มาจากไฟล์ ====================
+// ข้อมูลหมุด/ฉากอาจมาจากไฟล์ของคนอื่น (นำเข้า/โหลดฉาก) จึงต้องทำความสะอาดก่อนนำไปใส่ใน HTML/สไตล์/onclick
+function safeId(v, fallback) {   // เหลือเฉพาะ ตัวอักษร ตัวเลข _ . : - (ใช้ใน onclick และ data-* ได้ปลอดภัย)
+    const s = String(v == null ? '' : v).replace(/[^\w.:-]/g, '_').slice(0, 64);
+    if (s === '__proto__' || s === 'constructor' || s === 'prototype') return '_' + s;   // ชื่อพิเศษของ JavaScript ใช้เป็นรหัสไม่ได้
+    return s || fallback || ('id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+}
+function safeColor(v, fallback) {   // รับเฉพาะ #rgb / #rrggbb / #rrggbbaa
+    return (typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v.trim())) ? v.trim() : (fallback || '#10b981');
+}
+function safeImg(v) {   // รับเฉพาะรูป data:image/...;base64 หรือ http(s) (ไม่รับ javascript: / อักขระที่หลุดจากเครื่องหมายคำพูด)
+    return (typeof v === 'string' && /^(data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+\/=]+|https?:\/\/[^\s"'<>`\\]+)$/i.test(v)) ? v : '';
+}
+
 // ==================== TOKEN DATA NORMALIZER ====================
 function ensureTokenRpgData(tok) {
+    // --- ทำความสะอาดฟิลด์ที่เอาไปใส่ HTML (กัน XSS จากไฟล์ที่นำเข้า) ---
+    tok.id = safeId(tok.id, 'tok-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+    tok.name = String(tok.name == null ? '' : tok.name).slice(0, 80);
+    tok.color = safeColor(tok.color, { player: '#10b981', npc: '#3b82f6', enemy: '#ef4444' }[tok.faction] || '#10b981');
+    tok.emoji = typeof tok.emoji === 'string' ? tok.emoji.slice(0, 16) : '';
+    if (tok.avatar && !safeImg(tok.avatar)) tok.avatar = null;
     if (!tok.level) tok.level = 1;
     if (!tok.charClass) tok.charClass = '';
     if (!tok.ac) tok.ac = tok.baseAc || 12;

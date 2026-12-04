@@ -32,9 +32,9 @@ function renderRosterList() {
         return `
             <div onclick="selectToken('${tok.id}')" class="cursor-pointer flex items-center justify-between p-2 rounded-xl border transition ${isSel ? 'bg-amber-500/15 border-amber-500' : 'bg-vtt-card/70 border-vtt-border hover:border-slate-600'}">
                 <div class="flex items-center gap-2 min-w-0">
-                    <span class="w-3 h-3 rounded-full shrink-0" style="background:${tok.color}"></span>
+                    <span class="w-3 h-3 rounded-full shrink-0" style="background:${safeColor(tok.color)}"></span>
                     <div class="truncate">
-                        <p class="text-xs font-semibold text-white truncate">${tok.emoji ? tok.emoji + ' ' : ''}${escapeHtml(tok.name)}</p>
+                        <p class="text-xs font-semibold text-white truncate">${tok.emoji ? escapeHtml(tok.emoji) + ' ' : ''}${escapeHtml(tok.name)}</p>
                         <p class="text-[10px] text-slate-400">Lv.${tok.level || 1} ${escapeHtml(tok.charClass || '')} • AC ${tok.ac}</p>
                     </div>
                 </div>
@@ -69,8 +69,8 @@ function renderInspector() {
         <!-- Character Identity, Avatar Upload & AC -->
         <div class="bg-vtt-card border border-vtt-border rounded-2xl p-3 space-y-2.5">
             <div class="flex items-center gap-2.5">
-                <label class="relative group cursor-pointer w-12 h-12 rounded-full bg-vtt-bg border-2 flex items-center justify-center font-bold text-base shrink-0 overflow-hidden" style="border-color:${tok.color}" title="คลิกเพื่อเปลี่ยนรูปหมุด">
-                    ${tok.avatar ? `<img src="${tok.avatar}" class="w-full h-full object-cover">` : (tok.emoji || escapeHtml((tok.name || '?').slice(0, 2)))}
+                <label class="relative group cursor-pointer w-12 h-12 rounded-full bg-vtt-bg border-2 flex items-center justify-center font-bold text-base shrink-0 overflow-hidden" style="border-color:${safeColor(tok.color)}" title="คลิกเพื่อเปลี่ยนรูปหมุด">
+                    ${safeImg(tok.avatar) ? `<img src="${escapeHtml(safeImg(tok.avatar))}" class="w-full h-full object-cover">` : escapeHtml(tok.emoji || (tok.name || '?').slice(0, 2))}
                     <div class="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center text-[10px] text-white font-semibold transition">เปลี่ยนรูป</div>
                     <input type="file" accept="image/*" onchange="uploadTokenAvatarFromInspector('${tok.id}', this)" class="hidden">
                 </label>

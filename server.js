@@ -2,7 +2,7 @@
    ทำ 3 อย่าง: (1) ส่งไฟล์เว็บ (2) เป็นตัวกลาง WebSocket ที่ /ws (3) จำห้อง/ผู้เล่น/ตำแหน่งหมุดล่าสุดลงดิสก์
    หลักการ: เครื่อง DM เป็นเจ้าของสถานะเกม เซิร์ฟเวอร์ไม่เห็นความลับของ DM (DM กรองข้อมูลก่อนส่ง)
             เซิร์ฟเวอร์บังคับสิทธิ์ขั้นต่ำเอง: ผู้เล่นขอย้ายได้เฉพาะหมุดที่ DM มอบให้ และเฉพาะตอนห้องไม่ล็อก
-   ตั้งค่าผ่านตัวแปรสภาพแวดล้อม: PORT(3000) HOST(0.0.0.0) DATA_DIR(./data) MAX_MSG_MB(12) MAX_ROOMS(50) ROOM_TTL_H(48) ALLOWED_ORIGINS(คั่นด้วย ,)
+   ตั้งค่าผ่านตัวแปรสภาพแวดล้อม: PORT(3000) HOST(0.0.0.0) DATA_DIR(./data) MAX_MSG_MB(12) MAX_ROOMS(50) ROOM_TTL_H(48) ALLOWED_ORIGINS(คั่นด้วย ,) TRUST_PROXY(1 เมื่ออยู่หลังอุโมงค์) MAX_CONN_PER_IP(40) MAX_CONN(400)
    ถ้าเปิดออกอินเทอร์เน็ตผ่านอุโมงค์ ให้ตั้ง HOST=127.0.0.1 */
 'use strict';
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
@@ -11,6 +11,8 @@ const PORT = Number(process.env.PORT) || 3000, HOST = process.env.HOST || '0.0.0
 const ROOT = __dirname, DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const MAX_MSG = (Number(process.env.MAX_MSG_MB) || 12) * 1024 * 1024;
 const MAX_ROOMS = Number(process.env.MAX_ROOMS) || 50, ROOM_TTL = (Number(process.env.ROOM_TTL_H) || 48) * 3600e3;
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';   // เชื่อหัว X-Forwarded-For / CF-Connecting-IP เฉพาะเมื่ออยู่หลัง proxy/อุโมงค์จริง ๆ
+const MAX_CONN_IP = Number(process.env.MAX_CONN_PER_IP) || 40, MAX_CONN = Number(process.env.MAX_CONN) || 400;
 const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
@@ -18,6 +20,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const BLOCKED = new Set(['server.js', 'dockerfile', 'docker-compose.yml', 'package.json', 'package-lock.json']);
+const CSP_PAGES = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 function serveStatic(req, res) {
     let p;
     try { p = decodeURIComponent(req.url.split('?')[0].split('#')[0]); } catch (e) { res.writeHead(400); return res.end('bad request'); }
@@ -30,7 +33,9 @@ function serveStatic(req, res) {
     if (!MIME[ext]) { res.writeHead(404); return res.end('not found'); }
     fs.stat(file, (err, st) => {
         if (err || !st.isFile()) { res.writeHead(404); return res.end('not found'); }
-        res.writeHead(200, { 'Content-Type': MIME[ext], 'Content-Length': st.size, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY' });
+        const h = { 'Content-Type': MIME[ext], 'Content-Length': st.size, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()' };
+        if (parts[0] === 'lobby.html' || parts[0] === 'player.html') h['Content-Security-Policy'] = CSP_PAGES;   // หน้าผู้เล่น/ล็อบบี้ไม่มีสคริปต์ฝังในหน้า จึงล็อกให้รันได้เฉพาะสคริปต์จากเซิร์ฟเวอร์นี้
+        res.writeHead(200, h);
         if (req.method === 'HEAD') return res.end();
         fs.createReadStream(file).pipe(res);
     });
@@ -52,19 +57,32 @@ server.on('upgrade', (req, socket, head) => {
     }
     const key = req.headers['sec-websocket-key'];
     if (!key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') return socket.destroy();
+    const ip = clientIp(req);
+    if (totalConns >= MAX_CONN || (ipConns.get(ip) || 0) >= MAX_CONN_IP) { socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n'); return socket.destroy(); }
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' +
         crypto.createHash('sha1').update(key + WS_GUID).digest('base64') + '\r\n\r\n');
-    const c = new Conn(socket, req);
+    const c = new Conn(socket, req, ip);
     if (head && head.length) c.onData(head);
 });
+const ipConns = new Map(); let totalConns = 0;
+function clientIp(req) {
+    if (TRUST_PROXY) {
+        const cf = req.headers['cf-connecting-ip']; if (cf) return String(cf).trim();
+        const xf = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean);
+        if (xf.length) return xf[xf.length - 1];   // ตัวท้ายสุด = ที่ proxy ของเราต่อท้ายเอง (ตัวแรกปลอมได้)
+    }
+    return req.socket.remoteAddress || '?';
+}
 
 class Conn {
-    constructor(socket, req) {
+    constructor(socket, req, ip) {
         this.s = socket; this.chunks = []; this.clen = 0; this.need = 2; this.frag = []; this.fragLen = 0; this.fragOp = 0;
-        this.ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '?';
+        this.ip = ip; totalConns++; ipConns.set(ip, (ipConns.get(ip) || 0) + 1);
         this.room = null; this.role = null; this.pid = null; this.closed = false; this.seen = Date.now(); this.count = 0; this.countAt = Date.now();
         socket.setNoDelay(true);
         socket.on('data', d => this.onData(d));
+        socket.on('end', () => { this.onClose(); try { socket.destroy(); } catch (e) { } });   // อีกฝั่งตัดการเชื่อมต่อ (ปิดแท็บ/เน็ตหลุด): http server เปิด half-open ไว้ ต้องปิดเอง ไม่งั้นช่องจะค้าง
+        socket.on('end', () => { this.onClose(); try { socket.end(); } catch (e) { } });   // http.Server เปิด allowHalfOpen: ปลายทางตัดการเชื่อมต่อแบบไม่ส่งเฟรมปิดแล้วต้องปิดฝั่งเราเอง ไม่งั้นช่องค้าง
         socket.on('close', () => this.onClose());
         socket.on('error', () => { });
     }
@@ -102,12 +120,13 @@ class Conn {
     }
     onClose() {
         if (this.closed) return;
-        this.closed = true;
+        this.closed = true; totalConns--; { const k = (ipConns.get(this.ip) || 1) - 1; if (k > 0) ipConns.set(this.ip, k); else ipConns.delete(this.ip); }
         try { detach(this); } catch (e) { console.error(e); }
     }
 }
 function parseFrame(b, c) {   // คืนจำนวนไบต์ที่ใช้ไป หรือ 0 ถ้ายังไม่ครบ
     if (b.length < 2) { c.need = 2; return 0; }
+    { const now = Date.now(); if (now - c.countAt > 1000) { c.countAt = now; c.count = 0; } if (++c.count > 300) throw new Error('flood'); }   // นับทุกเฟรม (รวม ping) กันถูกยิงถี่
     const fin = !!(b[0] & 0x80), op = b[0] & 0x0f, masked = !!(b[1] & 0x80);
     let len = b[1] & 0x7f, off = 2;
     if (len === 126) { if (b.length < 4) { c.need = 4; return 0; } len = b.readUInt16BE(2); off = 4; }
@@ -150,6 +169,9 @@ const safeEq = (a, b) => { const A = Buffer.from(String(a)), B = Buffer.from(Str
 const hashPw = (pw, salt) => crypto.scryptSync(String(pw), salt, 32).toString('hex');
 const rid = n => crypto.randomBytes(n).toString('hex');
 function genCode() { for (;;) { let c = ''; for (let i = 0; i < 6; i++) c += CODE_CH[crypto.randomInt(CODE_CH.length)]; if (!rooms.has(c)) return c; } }
+const ID_RE = /^[\w.:-]{1,64}$/, okId = v => typeof v === 'string' && ID_RE.test(v) && v !== '__proto__' && v !== 'constructor' && v !== 'prototype';   // รหัสหมุดต้องผ่านการล้างแล้วจากฝั่ง DM (safeId)
+const IMG_RE = /^data:image\/[a-z0-9.+-]+;base64,/i, okImg = v => typeof v === 'string' && IMG_RE.test(v.slice(0, 64));
+const nullObj = o => Object.assign(Object.create(null), o || {});
 const cleanName = (s, d) => { s = String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 24); return s || d; };
 const num = (v, a, b, d) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.max(a, Math.min(b, v)) : d; };
 const conns = room => [room.dm, ...[...room.players.values()].map(p => p.client)].filter(c => c && !c.closed);
@@ -196,10 +218,10 @@ function load() {
         const j = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'rooms.json'), 'utf8'));
         for (const o of (j.rooms || [])) {
             if (!/^[A-Z2-9]{6}$/.test(o.code)) continue;
-            const r = { code: o.code, name: o.name, max: o.max, policy: o.policy, pw: o.pw, dmKeyHash: o.dmKeyHash, locked: !!o.locked, owners: o.owners || {}, dm: null, dmSeen: o.updatedAt || Date.now(),
-                players: new Map(), state: o.state || null, fog: o.fog || null, map: null, avs: {}, createdAt: o.createdAt, updatedAt: o.updatedAt };
+            const r = { code: o.code, name: o.name, max: o.max, policy: o.policy, pw: o.pw, dmKeyHash: o.dmKeyHash, locked: !!o.locked, owners: nullObj(o.owners), dm: null, dmSeen: o.updatedAt || Date.now(),
+                players: new Map(), state: o.state || null, fog: o.fog || null, map: null, avs: nullObj(), createdAt: o.createdAt, updatedAt: o.updatedAt };
             (o.players || []).forEach(p => r.players.set(p.pid, { pid: p.pid, name: p.name, secretHash: p.secretHash, status: p.status, role: p.role, client: null }));
-            try { const m = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'maps', o.code + '.json'), 'utf8')); r.map = m.map || null; r.avs = m.avs || {}; } catch (e) { }
+            try { const m = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'maps', o.code + '.json'), 'utf8')); r.map = m.map && okImg(m.map.data) ? m.map : null; for (const id of Object.keys(m.avs || {})) if (okId(id) && okImg(m.avs[id].data)) r.avs[id] = m.avs[id]; } catch (e) { }
             rooms.set(r.code, r);
         }
         log('โหลดห้องที่จำไว้', rooms.size, 'ห้อง');
@@ -243,9 +265,6 @@ function pushPending(r) { for (const p of r.players.values()) if (p.status === '
 
 // ---------- ข้อความจากไคลเอนต์ ----------
 function onMessage(c, text) {
-    const now = Date.now();
-    if (now - c.countAt > 1000) { c.countAt = now; c.count = 0; }
-    if (++c.count > 300) return c.close(1008);
     let m;
     try { m = JSON.parse(text); } catch (e) { return err(c, 'bad_json', 'ข้อความไม่ถูกต้อง'); }
     if (!m || typeof m !== 'object' || typeof m.t !== 'string') return err(c, 'bad_msg', 'ข้อความไม่ถูกต้อง');
@@ -270,8 +289,8 @@ function doCreate(c, m) {
     const salt = rid(8), pw = m.password ? String(m.password).slice(0, 64) : '';
     const dmKey = rid(24);
     const r = { code: genCode(), name: cleanName(m.name, 'ห้องผจญภัย'), max: num(m.max, 1, 12, 6), policy: m.policy === 'open' ? 'open' : 'approve',
-        pw: pw ? { salt, hash: hashPw(pw, salt) } : null, dmKeyHash: sha(dmKey), locked: false, owners: {}, dm: c, dmSeen: Date.now(),
-        players: new Map(), state: null, fog: null, map: null, avs: {}, createdAt: Date.now(), updatedAt: Date.now() };
+        pw: pw ? { salt, hash: hashPw(pw, salt) } : null, dmKeyHash: sha(dmKey), locked: false, owners: nullObj(), dm: c, dmSeen: Date.now(),
+        players: new Map(), state: null, fog: null, map: null, avs: nullObj(), createdAt: Date.now(), updatedAt: Date.now() };
     rooms.set(r.code, r); c.room = r; c.role = 'dm'; touch(r, true);
     c.send({ t: 'created', code: r.code, dmKey, room: pubInfo(r), players: rosterOf(r) });
     log('สร้างห้อง', r.code, r.name);
@@ -323,7 +342,8 @@ function doJoin(c, m) {
 function handleDM(c, r, m, raw) {
     switch (m.t) {
         case 'state': {   // สถานะที่ DM กรองแล้ว: เก็บไว้ให้คนเข้าใหม่ แล้วส่งต่อให้ผู้เล่น (ส่งข้อความเดิมโดยไม่แปลงซ้ำ)
-            if (!Array.isArray(m.tokens) || m.tokens.length > 500) return err(c, 'bad_msg', 'state ไม่ถูกต้อง');
+            if (!Array.isArray(m.tokens) || m.tokens.length > 500 || raw.length > 4 * 1024 * 1024) return err(c, 'bad_msg', 'state ไม่ถูกต้อง');
+            if (m.tokens.some(t => !t || !okId(t.id))) return err(c, 'bad_msg', 'รหัสหมุดไม่ถูกต้อง');
             r.state = raw; touch(r); broadcastPlayers(r, raw); return;
         }
         case 'fog': {
@@ -332,20 +352,20 @@ function handleDM(c, r, m, raw) {
         }
         case 'map': {
             if (m.key == null) r.map = null;
-            else if (typeof m.data === 'string' && m.data.length <= MAX_MSG) r.map = { key: String(m.key), data: m.data };
+            else if (okImg(m.data) && m.data.length <= MAX_MSG) r.map = { key: String(m.key), data: m.data };
             else return err(c, 'bad_msg', 'map ไม่ถูกต้อง');
             touch(r, true); broadcastPlayers(r, raw); return;
         }
         case 'av': {
-            const id = String(m.id || '').slice(0, 64);
-            if (!id || typeof m.data !== 'string' || m.data.length > 400000) return;
+            const id = m.id;
+            if (!okId(id) || !okImg(m.data) || m.data.length > 400000) return;
             if (Object.keys(r.avs).length > 200 && !r.avs[id]) return;
             r.avs[id] = { key: String(m.key || ''), data: m.data }; touch(r, true); broadcastPlayers(r, raw); return;
         }
         case 'owners': {   // แผนที่เจ้าของหมุด: tokenId -> pid (เซิร์ฟเวอร์ใช้ตรวจสิทธิ์การย้ายเอง)
             if (!m.owners || typeof m.owners !== 'object') return;
-            const next = {};
-            for (const id of Object.keys(m.owners).slice(0, 200)) { const pid = m.owners[id]; if (typeof pid === 'string' && r.players.has(pid) && r.players.get(pid).status === 'approved') next[String(id).slice(0, 64)] = pid; }
+            const next = nullObj();
+            for (const id of Object.keys(m.owners).slice(0, 200)) { const pid = m.owners[id]; if (okId(id) && typeof pid === 'string' && r.players.has(pid) && r.players.get(pid).status === 'approved') next[id] = pid; }
             const before = {}; for (const p of r.players.values()) before[p.pid] = tokenOf(r, p.pid);
             r.owners = next; touch(r);
             for (const p of r.players.values()) { const now = tokenOf(r, p.pid); if (now !== before[p.pid] && p.client && !p.client.closed) p.client.send({ t: 'assigned', tokenId: p.role === 'player' ? now : null }); }
@@ -394,7 +414,7 @@ function handlePlayer(c, r, m) {
     switch (m.t) {
         case 'claim': {
             if (!dmOn) return err(c, 'dm_offline', 'DM ไม่อยู่ในห้อง');
-            if (typeof m.tokenId !== 'string' || m.tokenId.length > 64) return;
+            if (!okId(m.tokenId)) return;
             p.role = 'player'; touch(r); r.dm.send({ t: 'claim', pid: p.pid, name: p.name, tokenId: m.tokenId }); toDM(r); return;
         }
         case 'release': {
@@ -410,7 +430,7 @@ function handlePlayer(c, r, m) {
             if (!allow(c.ip + ':' + p.pid, 'move', 40, 1000)) return;
             if (p.role !== 'player') return err(c, 'forbidden', 'ผู้ชมย้ายหมุดไม่ได้');
             if (r.locked) return err(c, 'locked', 'DM ล็อกการเคลื่อนที่อยู่');
-            const id = String(m.id || ''), x = Number(m.x), y = Number(m.y);
+            const id = okId(m.id) ? m.id : '', x = Number(m.x), y = Number(m.y);
             if (r.owners[id] !== p.pid) return err(c, 'not_yours', 'นี่ไม่ใช่หมุดของคุณ');
             if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e6 || Math.abs(y) > 1e6) return;
             if (!dmOn) return err(c, 'dm_offline', 'DM ไม่อยู่ในห้อง');
@@ -426,4 +446,4 @@ process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 if (require.main === module) {
     load();
     server.listen(PORT, HOST, () => log(`D&D Battle Map server: http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}  (ข้อมูล: ${DATA_DIR})`));
-} else module.exports = { server, rooms, load, save, shutdown };
+} else module.exports = { server, rooms, load, save, shutdown, clientIp, okId, okImg };

@@ -194,7 +194,7 @@
         box.innerHTML = lib.length ? lib.map(c => `
             <div class="flex items-center gap-2.5 bg-vtt-card border border-vtt-border rounded-xl p-2">
                 <div class="w-10 h-10 rounded-full bg-vtt-bg border border-vtt-border overflow-hidden flex items-center justify-center text-lg shrink-0">
-                    ${c.avatar ? `<img src="${c.avatar}" class="w-full h-full object-cover">` : escapeHtml(c.emoji || (c.name || '?')[0])}
+                    ${safeImg(c.avatar) ? `<img src="${escapeHtml(safeImg(c.avatar))}" class="w-full h-full object-cover">` : escapeHtml(c.emoji || (c.name || '?')[0])}
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="text-xs font-bold text-white truncate">${escapeHtml(c.name)}</div>
@@ -486,15 +486,15 @@
         box.innerHTML = all.length ? all.map(c => `
             <div class="flex items-center gap-2.5 bg-vtt-card border border-vtt-border rounded-xl p-2">
                 <div class="w-16 h-12 rounded-lg bg-vtt-bg border border-vtt-border overflow-hidden shrink-0 flex items-center justify-center text-slate-600 text-[10px]">
-                    ${c.thumb ? `<img src="${c.thumb}" class="w-full h-full object-cover">` : 'ไม่มีรูป'}
+                    ${safeImg(c.thumb) ? `<img src="${escapeHtml(safeImg(c.thumb))}" class="w-full h-full object-cover">` : 'ไม่มีรูป'}
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="text-xs font-bold text-white truncate">${escapeHtml(c.name)}</div>
                     <div class="text-[10px] text-slate-400">หมุด ${(c.tokens || []).length} · เงา/ทึบ ${Object.keys((c.fog && c.fog.cells) || {}).length} ช่อง · ${new Date(c.savedAt).toLocaleDateString('th-TH')}</div>
                 </div>
-                <button data-sexp="${c.id}" title="ส่งออกฉากนี้" class="px-2 py-1 rounded-lg bg-vtt-bg hover:bg-slate-800 border border-vtt-border text-slate-300 text-[11px]">⬇</button>
-                <button data-load="${c.id}" class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold">โหลด</button>
-                <button data-sdel="${c.id}" class="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 text-[11px]">ลบ</button>
+                <button data-sexp="${escapeHtml(c.id)}" title="ส่งออกฉากนี้" class="px-2 py-1 rounded-lg bg-vtt-bg hover:bg-slate-800 border border-vtt-border text-slate-300 text-[11px]">⬇</button>
+                <button data-load="${escapeHtml(c.id)}" class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold">โหลด</button>
+                <button data-sdel="${escapeHtml(c.id)}" class="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 text-[11px]">ลบ</button>
             </div>`).join('')
             : '<p class="text-xs text-slate-500 text-center py-6">ยังไม่มีฉากในคลัง — ตั้งชื่อแล้วกด "เก็บฉากนี้"</p>';
     }

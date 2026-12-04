@@ -12,8 +12,9 @@
         return { x: Math.round((x - ox - half) / gs) * gs + ox + half, y: Math.round((y - oy - half) / gs) * gs + oy + half };
     }
     function hitToken(t, wx, wy, gs) { return Math.hypot(wx - t.x, wy - t.y) <= Math.max(28, (t.size || 1) * gs * 0.55); }
-    const cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-    window.mapddPlayerPure = { snapTo, hitToken, cleanCode };
+    const isImg = v => typeof v === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(v.slice(0, 64));   // รับเฉพาะรูป data:image (ไม่รับ URL/สคริปต์)
+const cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    window.mapddPlayerPure = { snapTo, hitToken, cleanCode, isImg };
     if (typeof document === 'undefined' || !document.getElementById) return;
 
     // ---------- สถานะ ----------
@@ -27,7 +28,7 @@
     let me = { pid: null, secret: null, status: null, role: 'player', tokenId: null };
     let room = null, dmOnline = true, fatal = null, halt = false, errMsg = '', ws = null, conn = 'off', retry = 0, rtimer = 0, everOpen = false, screen = '';
     let game = { tokens: [], grid: { size: 64, offsetX: 0, offsetY: 0, visible: true, color: '#ffffff', opacity: .35 }, w: 1600, h: 1100, mapKey: null, blank: false, fog: {} };
-    const maps = {}, avImgs = {}; let mapImg = null, curMapKey = undefined, fitted = false;
+    const maps = Object.create(null), avImgs = Object.create(null); let mapImg = null, curMapKey = undefined, fitted = false;
     const cam = { x: 0, y: 0, z: 1 };
     let dragging = null, ghost = null, ghostTimer = 0, panning = null, dirty = true, loopOn = false, toastTimer = 0;
     const ptrs = new Map(); let pinch = null;
@@ -65,18 +66,18 @@
         switch (m.t) {
             case 'joined':
                 me.pid = m.pid; me.secret = m.secret; me.status = m.status; me.role = m.role || 'player'; room = m.room; dmOnline = room.dmOnline;
-                saveSeat({ pid: me.pid, secret: me.secret, name }); remember(); route(); break;
+                saveSeat({ pid: me.pid, secret: me.secret, name }); try { sessionStorage.removeItem('mapdd_join_pw'); } catch (e) { } remember(); route(); break;
             case 'approved': me.status = 'approved'; route(); break;
             case 'denied': fail(FATAL.denied); break;
             case 'kicked': fail(FATAL.kicked); break;
             case 'closed': fail('DM ปิดห้องแล้ว'); break;
             case 'room': room = m.room; dmOnline = room.dmOnline; paintTop(); break;
             case 'dm': dmOnline = !!m.online; paintTop(); break;
-            case 'map': maps[m.key] = m.data; syncMap(); break;
-            case 'av': { const im = new Image(); im.onload = () => { dirty = true; if (screen === 'pick') drawPick(); }; im.src = m.data; avImgs[m.id] = im; break; }
+            case 'map': if (isImg(m.data)) { maps[String(m.key)] = m.data; syncMap(); } break;
+            case 'av': { if (!isImg(m.data)) break; const im = new Image(); im.onload = () => { dirty = true; if (screen === 'pick') drawPick(); }; im.src = m.data; avImgs[String(m.id)] = im; break; }
             case 'fog': game.fog = m.cells || {}; dirty = true; break;
             case 'state':
-                game.tokens = m.tokens || []; game.grid = Object.assign(game.grid, m.grid || {}); game.w = m.w || game.w; game.h = m.h || game.h;
+                game.tokens = m.tokens || []; { const g = m.grid || {}; for (const k of ['size', 'offsetX', 'offsetY', 'visible', 'color', 'opacity']) if (k in g) game.grid[k] = g[k]; } game.w = m.w || game.w; game.h = m.h || game.h;
                 game.mapKey = m.mapKey || null; game.blank = !!m.blank; syncMap();
                 if (ghost) { ghost = null; clearTimeout(ghostTimer); }
                 if (!fitted && screen === 'table') fit();
