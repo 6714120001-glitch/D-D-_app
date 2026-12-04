@@ -8,6 +8,7 @@
     const stOf = t => (t.hr && t.hr.st) || {};
     const val = (t, k) => { const v = stOf(t)[k]; return v == null ? 5 : Number(v); };
     const tokById = id => state.tokens.find(t => t.id === id);
+    const ckv = (t, k, v) => (window.mapddCx && window.mapddCx.checkTotal) ? window.mapddCx.checkTotal(t, k) : chk(k, v);   // ค่าเช็กรวมโบนัสจากบัฟ (ถ้ามี companion-ext.js)
 
     function ensureHr(t) {
         if (!t.hr) t.hr = {};
@@ -39,6 +40,7 @@
         derive(t); refresh();
     };
     window.mapddRollCheck = function (id, k) {
+        if (window.mapddCxRollCheck) return window.mapddCxRollCheck(id, k);   // ทอยพร้อมลูกเต๋าลอย + โบนัสเช็กจากบัฟ (companion-ext.js)
         const t = tokById(id); if (!t) return;
         const c = chk(k, val(t, k)), r = 1 + Math.floor(Math.random() * 20);
         showToast(`${t.name} ทอยเช็ก ${k}: d20 (${r}) ${c >= 0 ? '+' : '−'}${Math.abs(c)} = ${r + c}${r === 20 ? ' 🎯 20 เต็ม!' : r === 1 ? ' 💥 1' : ''}`);
@@ -54,7 +56,7 @@
                 <span class="text-[11px] text-slate-300">โบนัสดาเมจ <b class="text-amber-400">+${dmg}</b></span>
             </div>
             <div class="grid grid-cols-3 gap-1.5">
-                ${KEYS.map(k => { const v = val(t, k), c = chk(k, v); return `
+                ${KEYS.map(k => { const v = val(t, k), c = ckv(t, k, v); return `
                 <div class="bg-vtt-bg border border-vtt-border rounded-xl p-1.5 text-center">
                     <div class="text-[10px] font-bold text-slate-400">${k}</div>
                     <input type="number" min="1" max="99" value="${v}" onchange="mapddSetStat('${t.id}','${k}',this.value)" class="w-full bg-transparent text-center text-sm font-bold text-white focus:outline-none">

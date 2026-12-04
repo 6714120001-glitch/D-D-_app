@@ -229,6 +229,17 @@
         playDice(r.rolls.map(x => ({ s: p.s, r: x })), `${t.name} · ${name}`, short, commit);
     };
 
+    // ---------- ปุ่มทอยเช็กสเตตัส (🎲 ในแผงสเตตัส): d20 + ค่าเช็กรวมโบนัสจากบัฟ พร้อมลูกเต๋าลอย ----------
+    window.mapddCxRollCheck = function (id, k) {
+        const t = tokById(id); if (!t || !KEYS.includes(k)) return;
+        if (rolling) return showToast('กำลังทอยอยู่ รอสักครู่ (แตะที่ใดก็ได้เพื่อข้ามแอนิเมชัน)');
+        const cd = checkDetail(t, k, ensureCx(t)), r = roll({ n: 1, s: 20 }), d = r.rolls[0], total = d + cd.total;
+        playDice([{ s: 20, r: d }], `${t.name} · เช็ก ${k}`, `เช็ก ${k} ${total}`, () => {
+            const text = `${t.name} ทอยเช็ก ${k}: d20 (${d}) ${sg(cd.total)}${cd.tagSum ? ` (ฐาน ${sg(cd.base)} บัฟ ${sg(cd.tagSum)})` : ''} = ${total}${d === 20 ? ' 🎯 20 เต็ม!' : d === 1 ? ' 💥 1' : ''}`;
+            lastRoll[t.id] = text; showToast(text); renderInspector();
+        });
+    };
+
     // ---------- รับดาเมจ (หัก DEF ได้) ----------
     window.mapddCxHit = function (id) {
         const t = tokById(id), el = document.getElementById('cxDmgIn'); if (!t || !el) return;
@@ -368,7 +379,7 @@
     };
 
     window.mapddCx = {
-        ensureCx, calc, rawCombat, scanTagParts, checkDetail, physDmgBonus, getAutoTraits, autoTraits: getAutoTraits,
+        ensureCx, calc, rawCombat, scanTagParts, checkDetail, checkTotal: (t, k) => checkDetail(t, k, ensureCx(t)).total, physDmgBonus, getAutoTraits, autoTraits: getAutoTraits,
         parseD, syncAc, card, setRandom: f => { rnd = f; }, lastRoll, isRolling: () => rolling
     };
 })();
