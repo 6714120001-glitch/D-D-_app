@@ -29,7 +29,7 @@
         .tc b { display:block; font-size:15px; } .tc span { font-size:12px; color:var(--mute); }
         .spin { width:28px; height:28px; border:3px solid var(--line); border-top-color:var(--gold); border-radius:50%; animation:sp 1s linear infinite; margin:10px auto; }
         @keyframes sp { to { transform:rotate(360deg); } }
-        #table { flex:1; display:none; flex-direction:column; min-height:0; }
+        #table { position:fixed; inset:0; z-index:1; background:var(--bg); display:none; flex-direction:column; min-height:0; }   /* ต้องเต็มจอเอง: #table อยู่นอก #app จึงไม่ได้ความสูงจาก flex */
         .top { display:flex; align-items:center; gap:8px; padding:8px 10px; background:var(--panel); border-bottom:1px solid var(--line); font-size:13px; flex-wrap:wrap; }
         .top .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
@@ -46,6 +46,6 @@
 <body>
     <div id="app"></div>
     <div id="toast"></div>
-    <script src="player.js?v=2.0.1"></script>
+    <script src="player.js?v=2.0.3"></script>
 </body>
 </html>

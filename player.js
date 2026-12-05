@@ -30,7 +30,7 @@ const cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').s
     let game = { tokens: [], grid: { size: 64, offsetX: 0, offsetY: 0, visible: true, color: '#ffffff', opacity: .35 }, w: 1600, h: 1100, mapKey: null, blank: false, fog: {} };
     const maps = Object.create(null), avImgs = Object.create(null); let mapImg = null, curMapKey = undefined, fitted = false;
     const cam = { x: 0, y: 0, z: 1 };
-    let dragging = null, ghost = null, ghostTimer = 0, panning = null, dirty = true, loopOn = false, toastTimer = 0;
+    let userView = false, dragging = null, ghost = null, ghostTimer = 0, panning = null, dirty = true, loopOn = false, toastTimer = 0;
     const ptrs = new Map(); let pinch = null;
 
     const toast = m => { const t = $('toast'); if (!t) return; t.textContent = m; t.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.opacity = 0, 2600); };
@@ -205,13 +205,14 @@ const cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').s
     }
     const toWorld = (sx, sy) => ({ x: (sx - cam.x) / cam.z, y: (sy - cam.y) / cam.z });
     function pos(e) { const r = $('stage').getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
-    function zoomAt(f, sx, sy) { const w = toWorld(sx, sy), nz = Math.max(.2, Math.min(3, cam.z * f)); cam.z = nz; cam.x = sx - w.x * nz; cam.y = sy - w.y * nz; dirty = true; }
+    function zoomAt(f, sx, sy) { userView = true; const w = toWorld(sx, sy), nz = Math.max(.2, Math.min(3, cam.z * f)); cam.z = nz; cam.x = sx - w.x * nz; cam.y = sy - w.y * nz; dirty = true; }
     function wireStage() {
         const st = $('stage');
         $('zin').onclick = () => { const r = st.getBoundingClientRect(); zoomAt(1.25, r.width / 2, r.height / 2); };
         $('zout').onclick = () => { const r = st.getBoundingClientRect(); zoomAt(0.8, r.width / 2, r.height / 2); };
-        $('zfit').onclick = fit;
+        $('zfit').onclick = () => { userView = false; fit(); };
         window.addEventListener('resize', () => { resize(); });
+        if (typeof ResizeObserver === 'function') new ResizeObserver(() => { resize(); if (!userView) fit(); }).observe(st);
         st.addEventListener('wheel', e => { e.preventDefault(); const p = pos(e); zoomAt(e.deltaY < 0 ? 1.1 : 0.9, p.x, p.y); }, { passive: false });
         st.addEventListener('pointerdown', e => {
             if (e.target.closest('.zoom')) return;
@@ -223,7 +224,7 @@ const cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').s
                 if (!dmOnline) { toast('DM ไม่อยู่ในห้อง'); return; }
                 dragging = { id: mine.id, ox: w.x - mine.x, oy: w.y - mine.y, x: mine.x, y: mine.y }; ghost = null; dirty = true; return;
             }
-            panning = { x: p.x, y: p.y };
+            panning = { x: p.x, y: p.y }; userView = true;
         });
         st.addEventListener('pointermove', e => {
             if (!ptrs.has(e.pointerId)) return;
