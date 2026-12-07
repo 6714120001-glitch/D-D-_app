@@ -1,7 +1,7 @@
 /* js/features/net-host.js — ฝั่ง DM ของระบบห้องออนไลน์ (โหลดก่อน ui-layout.js)
    - ต่อ WebSocket ไปยังเซิร์ฟเวอร์ที่ส่งหน้านี้มา (server.js) เปิดห้อง/ต่อห้องเดิม รับคำขอเข้าห้องของผู้เล่น
-   - ส่ง "สถานะที่กรองแล้ว" ให้ผู้เล่น: ไม่ส่งหมุดที่ซ่อน/ซุ่ม, กำแพง, จุดเกิด; ศัตรู/NPC ส่งแค่ชื่อ ตำแหน่ง ขนาด (ไม่มี HP/AC/ของ)
-   - ผู้เล่นย้ายได้เฉพาะหมุดที่ DM มอบให้ (เซิร์ฟเวอร์ตรวจ แล้ว DM ตรวจซ้ำก่อนย้ายจริง) การย้ายผ่านเงารอบหมุด/ศัตรูซุ่มเหมือน DM ย้ายเอง
+   - ส่ง "สถานะที่กรองแล้ว" ให้ผู้เล่น: ไม่ส่งหมุดที่ซ่อน/ซุ่ม, กำแพง, จุดเกิด; ศัตรู/NPC ส่งสเตตัสเฉพาะตัวที่ DM อนุญาต (publicSheet)
+   - ผู้เล่นย้าย/แก้ไขได้เฉพาะหมุดที่ DM มอบให้ หรือนำเข้าตัวละครของตัวเองเข้ามา
    - ข้อมูลลับอยู่แค่ในเบราว์เซอร์ของ DM เซิร์ฟเวอร์ไม่เห็นเลย
    ใช้ API ภายนอกผ่าน window.mapddNet */
 (function () {
@@ -18,6 +18,7 @@
     let ws = null, st = 'off', room = null, roster = [], retry = 0, rtimer = 0, hint = '', wantCreate = null, everOpen = false, stopped = false;
     let panel = null, panelOpen = false, rev = 0, syncTimer = 0;
     let sent = { fog: null, map: undefined, av: {} };
+    let lastDiceDetail = null;
     const wsUrl = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
     const isPlayerTok = t => (t.faction || 'player') === 'player';
     const hidden = t => !!(window.mapddViewOf && window.mapddViewOf(t, 'player') === 'none');
@@ -77,6 +78,10 @@
             case 'claim': doClaim(m); break;
             case 'release': setOwner(m.pid, null); break;
             case 'move': applyMove(m, 0); break;
+            case 'aoe': applyPlayerAoe(m); break;
+            case 'import': applyPlayerImport(m); break;
+            case 'edit': applyPlayerEdit(m); break;
+            case 'roll': applyPlayerRoll(m); break;
             case 'closed': forget(); toast('ปิดห้องแล้ว'); break;
             case 'error':
                 if (m.code === 'resume_failed') { S.active = false; S.code = null; S.dmKey = null; saveS(); room = null; stopped = true; hint = 'ห้องเดิมหมดอายุหรือต่อไม่ได้ — สร้างห้องใหม่ได้'; }
@@ -91,15 +96,23 @@
     function pubToken(t) {
         if (hidden(t)) return null;
         const pl = isPlayerTok(t);
+        const canSeeSheet = pl || !!t.publicSheet;
         const o = { id: t.id, name: t.name, faction: t.faction || 'player', x: t.x, y: t.y, size: t.size || 1, color: t.color || '#10b981',
-            emoji: t.emoji || '', av: t.avatar ? 1 : 0, cond: Array.isArray(t.conditions) ? t.conditions.slice(0, 4) : [] };
-        if (pl) { o.hp = t.hp; o.maxHp = t.maxHp; o.mp = t.mp; o.maxMp = t.maxMp; o.cls = t.charClass || ''; o.lv = t.level || 1; o.owner = ownerName(t.id); }
+            emoji: t.emoji || '', av: t.avatar ? 1 : 0, cond: Array.isArray(t.conditions) ? t.conditions.slice(0, 6) : [],
+            canSee: canSeeSheet };
+        if (canSeeSheet) {
+            o.hp = t.hp; o.maxHp = t.maxHp; o.mp = t.mp; o.maxMp = t.maxMp;
+            o.ac = t.ac; o.baseAc = t.baseAc; o.cls = t.charClass || ''; o.lv = t.level || 1;
+            o.owner = pl ? ownerName(t.id) : '';
+            o.hr = t.hr ? JSON.parse(JSON.stringify(t.hr)) : null;
+            o.cx = t.cx ? JSON.parse(JSON.stringify(t.cx)) : null;
+        }
         return o;
     }
     const hashStr = s => { let h = 5381; const step = Math.max(1, Math.floor(s.length / 2000)); for (let i = 0; i < s.length; i += step) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
     const mapKeyNow = () => state.mapImageSrc ? state.mapImageSrc.length + ':' + hashStr(state.mapImageSrc) : null;
     const avKey = t => t.avatar.length + ':' + hashStr(t.avatar);
-    function thumb(t) {   // ย่อรูปโปรไฟล์เป็น 128px ก่อนส่ง (รูปเดิมอาจหลาย MB)
+    function thumb(t) {
         try {
             const im = avatarCache[t.avatar]; if (!im || !im.complete || !im.naturalWidth) return null;
             const cv = document.createElement('canvas'); cv.width = cv.height = 128;
@@ -109,7 +122,7 @@
         } catch (e) { return null; }
     }
     function fullSync() { sent = { fog: null, map: undefined, av: {} }; syncNow(); }
-    function schedule() { if (!(S.active && room)) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 150); }
+    function schedule() { if (!(S.active && room)) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 120); }
     function syncNow() {
         if (!(ws && ws.readyState === 1 && S.active && room)) return;
         const mk = mapKeyNow();
@@ -123,7 +136,8 @@
         const cells = (state.fog && state.fog.cells) || {}, sig = JSON.stringify(cells);
         if (sig !== sent.fog) { send({ t: 'fog', key: hashStr(sig) + ':' + sig.length, cells }); sent.fog = sig; }
         const g = state.grid;
-        send({ t: 'state', rev: ++rev, tokens: state.tokens.map(pubToken).filter(Boolean),
+        const aoe = (state.aoeTemplates || []).map(a => ({ id: a.id, shape: a.shape, color: a.color, radiusFeet: a.radiusFeet, x: a.x, y: a.y, label: a.label || '' }));
+        send({ t: 'state', rev: ++rev, tokens: state.tokens.map(pubToken).filter(Boolean), aoe,
             grid: { size: g.size, offsetX: g.offsetX, offsetY: g.offsetY, visible: g.visible, color: g.color, opacity: g.opacity },
             w: state.mapWidth, h: state.mapHeight, mapKey: mk, blank: !!state.isBlankMap });
     }
@@ -151,12 +165,12 @@
         toast(`${p ? p.name : 'ผู้เล่น'} เลือก ${t.name}`);
     }
 
-    // ---------- ผู้เล่นย้ายหมุด ----------
+    // ---------- คำสั่งจากผู้เล่น (ย้าย / AoE / นำเข้า / แก้ไขตัวละคร / ทอยเต๋า) ----------
     function applyMove(m, tries) {
-        if (S.owners[m.id] !== m.pid) return;                                // เจ้าของตรงไหม (ตรวจซ้ำจากฝั่ง DM)
+        if (S.owners[m.id] !== m.pid) return;
         if (room && room.locked) return;
         const t = state.tokens.find(x => x.id === m.id); if (!t) return;
-        if (typeof draggingToken !== 'undefined' && draggingToken) {          // DM กำลังลากหมุดอยู่: รอให้ปล่อยก่อน
+        if (typeof draggingToken !== 'undefined' && draggingToken) {
             if (tries < 30) setTimeout(() => applyMove(m, tries + 1), 150);
             return;
         }
@@ -166,9 +180,181 @@
         t.x = p.x; t.y = p.y;
         if (window.mapddSyncRevealPos) window.mapddSyncRevealPos(t);
         renderAll(); saveToLocalStorage();
-        if (window.mapddRevealToken) window.mapddRevealToken(t);              // เปิดเงารอบหมุดตามกำแพง/ประตู
-        if (window.mapddAmbushCheck && isPlayerTok(t)) window.mapddAmbushCheck([t]);   // กระตุ้นศัตรูซุ่ม
+        if (window.mapddRevealToken) window.mapddRevealToken(t);
+        if (window.mapddAmbushCheck && isPlayerTok(t)) window.mapddAmbushCheck([t]);
     }
+
+    function applyPlayerAoe(m) {
+        if (!Array.isArray(state.aoeTemplates)) state.aoeTemplates = [];
+        if (m.op === 'add' && m.tpl && typeof m.tpl === 'object') {
+            const shape = m.tpl.shape === 'square' ? 'square' : 'circle';
+            const radiusFeet = Math.min(500, Math.max(5, Math.round(Number(m.tpl.radiusFeet) || 20)));
+            const x = Math.max(0, Math.min(state.mapWidth, Number(m.tpl.x) || 0));
+            const y = Math.max(0, Math.min(state.mapHeight, Number(m.tpl.y) || 0));
+            const color = safeColor(m.tpl.color, '#ef4444');
+            const label = String(m.tpl.label || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
+            state.aoeTemplates.push({ id: 'aoe-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), shape, color, radiusFeet, x, y, label });
+            renderAll(); saveToLocalStorage();
+        } else if (m.op === 'del' && m.id) {
+            state.aoeTemplates = state.aoeTemplates.filter(a => a.id !== m.id);
+            if (selectedAoeId === m.id) { selectedAoeId = null; updateSelectedAoeBar(); }
+            renderAll(); saveToLocalStorage();
+        }
+    }
+
+    function applyPlayerImport(m) {
+        const p = roster.find(x => x.pid === m.pid);
+        if (!p || p.status !== 'approved') return;
+        const ch = m.char;
+        const st = ch.st || ch.stats || {};
+        const g = k => { const v = Number(st[k] ?? st[k.toLowerCase()] ?? 5); return Number.isFinite(v) ? Math.max(-10, Math.min(99, Math.round(v))) : 5; };
+        const bn = v => Math.floor(Math.max(0, (Number(v) || 0) - 5) / 3);
+        const CHECK_N = { STR: 4, DEX: 3, CON: 3, INT: 4, WIS: 3, CHA: 3 };
+        const lv = Math.max(1, Math.min(30, Number(ch.lv ?? ch.level ?? 1)));
+        const hpA = Array.isArray(ch.hp) ? ch.hp : [ch.hp, ch.hp];
+        const mpA = Array.isArray(ch.mp) ? ch.mp : [ch.mp, ch.mp];
+        const baseHp = Math.max(1, Number(hpA[1]) || 10);
+        const baseMp = Math.max(0, Number(mpA[1]) || 0);
+        const maxHp = Math.max(1, baseHp + 10 * (lv - 1) + 2 * bn(g('CON')));
+        const maxMp = Math.max(0, baseMp + 10 * (lv - 1) + 10 * bn(g('INT')));
+        const hp = Math.min(maxHp, hpA[0] == null ? maxHp : Math.max(0, Number(hpA[0]) || 0));
+        const mp = Math.min(maxMp, mpA[0] == null ? maxMp : Math.max(0, Number(mpA[0]) || 0));
+        const checks = {}; Object.keys(CHECK_N).forEach(k => { checks[k] = Math.floor(g(k) / CHECK_N[k]) - (g(k) < 6 ? 1 : 0); });
+        const ac = Number(ch.ac) > 0 ? Number(ch.ac) : 10 + checks.DEX;
+        const lst = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x === 'object').slice(0, 80).map(x => JSON.parse(JSON.stringify(x)));
+        const cx = {
+            eq: lst(ch.eq), ab: lst(ch.ab), mg: lst(ch.mg), bag: lst(ch.bag), buff: lst(ch.buff),
+            gold: Math.max(0, Math.min(9999999, Math.round(Number(ch.gold)) || 0)),
+            acMod: ch.acMod != null ? Math.max(-20, Math.min(50, Math.round(Number(ch.acMod)) || 0)) : 0,
+            defMod: ch.defMod != null ? Math.max(-20, Math.min(50, Math.round(Number(ch.defMod)) || 0)) : 0,
+            extra: {}
+        };
+        const avatar = safeImg(ch.img);
+        if (avatar) { const im = new Image(); im.src = avatar; avatarCache[avatar] = im; }
+        const r = container.getBoundingClientRect();
+        const center = screenToWorld(r.width / 2, r.height / 2);
+        const pos = snapPositionToGrid(center.x, center.y, 1);
+        const t = ensureTokenRpgData({
+            id: 'tok-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+            name: String(ch.name || p.name || 'ผู้เล่น').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40),
+            faction: 'player', charClass: String(ch.class || ch.charClass || '').slice(0, 40), level: lv,
+            baseAc: ac, ac, hp, maxHp, mp, maxMp, size: 1, color: safeColor(ch.color, '#10b981'),
+            emoji: avatar ? '' : '⚔️', avatar, x: pos.x, y: pos.y,
+            conditions: [], skills: [], inventory: [], cx,
+            hr: { st: { STR: g('STR'), DEX: g('DEX'), CON: g('CON'), INT: g('INT'), WIS: g('WIS'), CHA: g('CHA') }, dmg: bn(g('STR')) + bn(g('DEX')), checks, baseHp, baseMp }
+        });
+        if (window.mapddPlaceAtSpawn) window.mapddPlaceAtSpawn(t);
+        state.tokens.push(t);
+        setOwner(m.pid, t.id);
+        renderAll(); saveToLocalStorage();
+        toast(`${p.name} นำเข้าตัวละคร "${t.name}" ลงกระดานแล้ว`);
+    }
+
+    function applyPlayerEdit(m) {
+        if (S.owners[m.id] !== m.pid) return;
+        const t = state.tokens.find(x => x.id === m.id);
+        if (!t || !m.patch || typeof m.patch !== 'object') return;
+        const p = m.patch;
+        if (p.name != null) t.name = String(p.name).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || t.name;
+        if (p.charClass != null) t.charClass = String(p.charClass).slice(0, 40);
+        if (p.level != null) { t.level = Math.max(1, Math.min(30, Math.round(Number(p.level)) || 1)); if (window.mapddRecalcStats) window.mapddRecalcStats(t, true); }
+        if (p.hp != null) t.hp = Math.max(0, Math.min(t.maxHp, Math.round(Number(p.hp)) || 0));
+        if (p.mp != null) t.mp = Math.max(0, Math.min(t.maxMp, Math.round(Number(p.mp)) || 0));
+        if (p.color != null) t.color = safeColor(p.color, t.color);
+        if (p.emoji != null) t.emoji = String(p.emoji).slice(0, 8);
+        if (Array.isArray(p.conditions)) t.conditions = p.conditions.map(x => String(x).slice(0, 24)).slice(0, 12);
+        if (p.st && typeof p.st === 'object') {
+            if (!t.hr) t.hr = { st: { STR: 5, DEX: 5, CON: 5, INT: 5, WIS: 5, CHA: 5 }, dmg: 0, checks: {}, baseHp: t.maxHp, baseMp: t.maxMp };
+            ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'].forEach(k => {
+                if (p.st[k] != null) t.hr.st[k] = Math.max(-10, Math.min(99, Math.round(Number(p.st[k]) || 0)));
+            });
+            if (window.mapddRecalcStats) window.mapddRecalcStats(t, true);
+        }
+        if (p.cx && typeof p.cx === 'object') {
+            const c = window.mapddEnsureCx ? window.mapddEnsureCx(t) : (t.cx || {});
+            ['eq', 'ab', 'mg', 'bag', 'buff'].forEach(l => {
+                if (Array.isArray(p.cx[l])) c[l] = p.cx[l].filter(x => x && typeof x === 'object').slice(0, 80);
+            });
+            if (p.cx.gold != null) c.gold = Math.max(0, Math.min(9999999, Math.round(Number(p.cx.gold)) || 0));
+            if (p.cx.acMod != null) c.acMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.acMod)) || 0));
+            if (p.cx.defMod != null) c.defMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.defMod)) || 0));
+        }
+        renderAll(); saveToLocalStorage();
+    }
+
+    function applyPlayerRoll(m) {
+        if (!m.entry || typeof m.entry !== 'object') return;
+        const e = m.entry;
+        const tok = e.tid ? state.tokens.find(x => x.id === e.tid) : null;
+        if (tok && hidden(tok)) return;
+        const cleanEntry = {
+            ts: Date.now(), tid: tok ? tok.id : '',
+            who: tok ? tok.name : String(e.who || 'ผู้เล่น').slice(0, 40),
+            faction: tok ? (tok.faction || 'player') : 'player',
+            color: safeColor(tok ? tok.color : e.color, '#10b981'),
+            what: String(e.what || 'ทอยเต๋า').slice(0, 60),
+            kind: ['attack', 'heal', 'check', 'initiative'].includes(e.kind) ? e.kind : '',
+            dice: Array.isArray(e.dice) ? e.dice.slice(0, 12).map(d => ({ s: Number(d.s) || 20, r: Number(d.r) || 1, dim: !!d.dim })) : [],
+            mod: Math.round(Number(e.mod)) || 0,
+            total: Math.round(Number(e.total)) || 0
+        };
+        if (window.mapddRollLog) window.mapddRollLog(cleanEntry, true);
+        if (Array.isArray(m.dice) && m.dice.length) {
+            window.dispatchEvent(new CustomEvent('mapdd:roll', { detail: { dice: m.dice, label: String(m.label || cleanEntry.who).slice(0, 80), text: String(m.text || '').slice(0, 80) } }));
+        }
+        send({ t: 'roll', entry: cleanEntry, dice: cleanEntry.dice, label: m.label || cleanEntry.who, text: m.text || '' });
+    }
+
+    // ---------- ดักจับการทอยจากฝั่ง DM เพื่อส่งต่อให้ผู้เล่น ----------
+    window.addEventListener('mapdd:roll', e => {
+        if (e.detail && Array.isArray(e.detail.dice)) lastDiceDetail = { dice: e.detail.dice, label: e.detail.label, text: e.detail.text };
+    }, true);
+    setTimeout(() => {
+        const origLog = window.mapddRollLog;
+        if (typeof origLog === 'function') {
+            window.mapddRollLog = function (entry, fromNet) {
+                origLog.call(this, entry);
+                if (fromNet || !(S.active && room)) return;
+                const tok = entry && entry.tid ? state.tokens.find(x => x.id === entry.tid) : null;
+                const isHide = tok && hidden(tok);
+                const pubEntry = {
+                    ts: Date.now(), tid: isHide ? '' : (entry.tid || ''),
+                    who: isHide ? '(ตัวที่ซ่อน)' : String(entry.who || '?').slice(0, 40),
+                    faction: isHide ? 'enemy' : (entry.faction || 'player'),
+                    color: isHide ? '#94a3b8' : safeColor(entry.color, '#94a3b8'),
+                    what: String(entry.what || 'ทอยเต๋า').slice(0, 60),
+                    kind: entry.kind || '',
+                    dice: Array.isArray(entry.dice) ? entry.dice : [],
+                    mod: Number(entry.mod) || 0, total: Number(entry.total) || 0
+                };
+                const d = lastDiceDetail; lastDiceDetail = null;
+                send({ t: 'roll', entry: pubEntry, dice: isHide ? null : (d && d.dice), label: isHide ? '(ตัวที่ซ่อน)' : (d && d.label), text: d && d.text });
+            };
+        }
+    }, 50);
+
+    // ---------- ปุ่มอนุญาตให้ผู้เล่นดูข้อมูลศัตรู/NPC ในแผงหมุด DM ----------
+    window.mapddTogglePublicSheet = function (id) {
+        const t = state.tokens.find(x => x.id === id); if (!t) return;
+        t.publicSheet = !t.publicSheet;
+        saveToLocalStorage(); renderInspector();
+        toast(t.publicSheet ? `เปิดเผยสเตตัสของ ${t.name} ให้ผู้เล่นดูแล้ว` : `ซ่อนสเตตัสของ ${t.name} จากผู้เล่นแล้ว`);
+    };
+    const origInspector = window.renderInspector;
+    window.renderInspector = function () {
+        origInspector.apply(this, arguments);
+        const t = getSelectedToken();
+        if (!t || isPlayerTok(t)) return;
+        const pub = !!t.publicSheet;
+        document.getElementById('inspectorContent').insertAdjacentHTML('afterbegin', `
+        <div class="bg-vtt-card border border-sky-500/40 rounded-2xl p-2.5 flex items-center justify-between gap-2" data-dm="1">
+            <div>
+                <div class="text-[11px] font-bold text-sky-300">🌐 สิทธิ์ดูสเตตัส (ผู้เล่นออนไลน์)</div>
+                <div class="text-[10px] text-slate-400">${pub ? 'ผู้เล่นกดดู HP/AC/สเตตัสตัวนี้ได้' : 'ผู้เล่นเห็นแค่ชื่อกับรูป (ปกปิดสเตตัส)'}</div>
+            </div>
+            <button onclick="mapddTogglePublicSheet('${t.id}')" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold shrink-0 ${pub ? 'bg-emerald-600 text-white' : 'bg-vtt-bg border border-vtt-border text-slate-300 hover:bg-slate-800'}">${pub ? '👁️ เปิดเผยอยู่' : '🔒 ปกปิดอยู่'}</button>
+        </div>`);
+    };
 
     // ---------- แผงห้อง ----------
     const DOT = { on: '#22c55e', connecting: '#f59e0b', off: '#ef4444' };
@@ -227,7 +413,7 @@
                     <div class="flex items-center justify-between"><span class="text-xs text-white truncate"><span style="color:${p.online ? '#22c55e' : '#64748b'}">●</span> ${esc(p.name)}${p.role === 'spectator' ? ' <span class="text-[10px] text-slate-400">(ผู้ชม)</span>' : ''}</span>${btn('kick', 'เตะ', 'bg-rose-950 border border-rose-800 text-rose-300', `data-pid="${esc(p.pid)}"`)}</div>
                     <select data-own="${esc(p.pid)}" class="${inp}">${opts}</select></div>`;
             }).join('') || '<p class="text-[10px] text-slate-600">ยังไม่มีผู้เล่น ส่งรหัสห้องให้เพื่อน</p>';
-            h += `</div><p class="text-[10px] text-slate-500">ผู้เล่นไม่เห็นตัวที่ซ่อน/ซุ่ม กำแพง จุดเกิด และค่าสถานะของศัตรู/NPC · เครื่องนี้ต้องเปิดค้างไว้ระหว่างเล่น</p>`;
+            h += `</div><p class="text-[10px] text-slate-500">ผู้เล่นไม่เห็นตัวที่ซ่อน/ซุ่ม กำแพง จุดเกิด และค่าสถานะของศัตรู/NPC (ยกเว้นตัวที่กดเปิดเผย) · เครื่องนี้ต้องเปิดค้างไว้ระหว่างเล่น</p>`;
             h += btn('closeroom', 'ปิดห้อง', 'bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 w-full');
         }
         panel.innerHTML = h;
@@ -272,6 +458,6 @@
         let req = null;
         try { if (new URLSearchParams(location.search).get('host') === '1') { req = JSON.parse(sessionStorage.getItem('mapdd_host_req')); sessionStorage.removeItem('mapdd_host_req'); } } catch (e) { }
         if (req) { ensurePanel(); panelOpen = true; panel.classList.remove('hidden'); render(); createRoom(req); }
-        else if (S.active && S.code) connect();   // เพิ่งรีเฟรช/เปิดใหม่: ต่อห้องเดิมให้อัตโนมัติ
+        else if (S.active && S.code) connect();
     }, 200);
 })();
