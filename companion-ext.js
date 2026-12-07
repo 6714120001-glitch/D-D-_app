@@ -178,6 +178,10 @@
         return { n: p.n, s: p.s, rolls, sum };
     }
     const fmtRoll = r => `${r.n}d${r.s} (${r.rolls.join('+')})`;
+    const diceOf = r => r.rolls.map(x => ({ s: r.s, r: x }));
+    const logRoll = (t, what, kind, dice, mod, total) => {   // บันทึกลงประวัติทอย (roll-history.js) ถ้ามี
+        try { if (window.mapddRollLog) window.mapddRollLog({ tid: t.id, who: t.name, faction: t.faction || 'player', color: t.color, what, kind, dice, mod, total }); } catch (e) { }
+    };
     const finish = (t, text) => { lastRoll[t.id] = text; showToast(text); saveToLocalStorage(); renderAll(); };
     function playDice(dice, label, text, commit) {   // ส่งให้ dice-roller.js เล่นแอนิเมชัน แล้วค่อยบันทึกผล (ไม่มีไฟล์นั้น = บันทึกทันที)
         let fired = false, tm = 0;
@@ -215,16 +219,17 @@
                 spend();
                 const cap = u === 'hp' ? t.maxHp : t.maxMp, old = Number(t[u]) || 0;
                 t[u] = Math.min(Number(cap) || 0, old + heal);
+                logRoll(t, `${name} (${u === 'hp' ? 'ฟื้น HP' : 'ฟื้น MP'})`, 'heal', diceOf(r), penalty, heal);
                 finish(t, `${t.name} ใช้ ${name}: ทอย ${fmtRoll(r)}${penalty ? ` (${penalty} ขี้โรค)` : ''} → ฟื้น ${u.toUpperCase()} +${t[u] - old} (${t[u]}/${cap})${mpNote()}`);
             };
         } else if (u === 'check') {
             const stat = KEYS.includes(it.ck) ? it.ck : 'DEX', cd = checkDetail(t, stat, cx), total = r.sum + cd.total;
             short = `เช็ก ${stat} ${total}`;
-            commit = () => { spend(); finish(t, `${t.name} ใช้ ${name}: เช็ก ${stat} ${fmtRoll(r)} ${sg(cd.total)}${cd.tagSum ? ` (ฐาน ${sg(cd.base)} บัฟ ${sg(cd.tagSum)})` : ''} = ${total}${mpNote()}`); };
+            commit = () => { spend(); logRoll(t, `${name} (เช็ก ${stat})`, 'check', diceOf(r), cd.total, total); finish(t, `${t.name} ใช้ ${name}: เช็ก ${stat} ${fmtRoll(r)} ${sg(cd.total)}${cd.tagSum ? ` (ฐาน ${sg(cd.base)} บัฟ ${sg(cd.tagSum)})` : ''} = ${total}${mpNote()}`); };
         } else {
             const pd = physDmgBonus(t, cx), b = list === 'mg' ? pd.tagSum : pd.total;   // เวทไม่บวกโบนัสดาเมจกายภาพ (เอาเฉพาะโบนัสจากสกิล/บัฟ)
             short = `ดาเมจ ${r.sum + b}`;
-            commit = () => { spend(); finish(t, `${t.name} ใช้ ${name}: ดาเมจ ${fmtRoll(r)}${b ? ' ' + sg(b) : ''} = ${r.sum + b}${mpNote()}`); };
+            commit = () => { spend(); logRoll(t, `${name} (${list === 'mg' ? 'เวท' : 'โจมตี'})`, 'attack', diceOf(r), b, r.sum + b); finish(t, `${t.name} ใช้ ${name}: ดาเมจ ${fmtRoll(r)}${b ? ' ' + sg(b) : ''} = ${r.sum + b}${mpNote()}`); };
         }
         playDice(r.rolls.map(x => ({ s: p.s, r: x })), `${t.name} · ${name}`, short, commit);
     };
@@ -236,6 +241,7 @@
         const cd = checkDetail(t, k, ensureCx(t)), r = roll({ n: 1, s: 20 }), d = r.rolls[0], total = d + cd.total;
         playDice([{ s: 20, r: d }], `${t.name} · เช็ก ${k}`, `เช็ก ${k} ${total}`, () => {
             const text = `${t.name} ทอยเช็ก ${k}: d20 (${d}) ${sg(cd.total)}${cd.tagSum ? ` (ฐาน ${sg(cd.base)} บัฟ ${sg(cd.tagSum)})` : ''} = ${total}${d === 20 ? ' 🎯 20 เต็ม!' : d === 1 ? ' 💥 1' : ''}`;
+            logRoll(t, `เช็ก ${k}`, 'check', [{ s: 20, r: d }], cd.total, total);
             lastRoll[t.id] = text; showToast(text); renderInspector();
         });
     };

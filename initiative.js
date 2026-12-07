@@ -8,6 +8,7 @@
     const tok = id => state.tokens.find(t => t.id === id);
     const d20 = () => 1 + Math.floor(Math.random() * 20);
     const dexBonus = t => (t.hr && t.hr.checks && Number(t.hr.checks.DEX)) || 0;
+    const logInit = (t, d) => { try { if (window.mapddRollLog) window.mapddRollLog({ tid: t.id, who: t.name, faction: t.faction || 'player', color: t.color, what: 'ลำดับเทิร์น (Initiative)', kind: 'initiative', dice: [{ s: 20, r: d }], mod: dexBonus(t), total: d + dexBonus(t) }); } catch (e) { } };   // ลงประวัติทอย
     const dexVal = t => (t && t.hr && t.hr.st && Number(t.hr.st.DEX)) || 5;
     const sortOrder = () => S.order.sort((a, b) => b.init - a.init || dexVal(tok(b.id)) - dexVal(tok(a.id)));   // เสมอกัน → DEX สูงกว่าได้ก่อน
     const prune = () => {
@@ -62,7 +63,7 @@
     }
     const addToken = t => {
         const o = S.order.find(x => x.id === t.id);
-        const init = d20() + dexBonus(t);
+        const d = d20(), init = d + dexBonus(t); logInit(t, d);
         if (o) o.init = init; else S.order.push({ id: t.id, init });
     };
 
@@ -121,7 +122,7 @@
         else if (k === 'go') {
             const list = state.tokens.filter(t => pick.has(t.id));
             if (!list.length) return showToast('ยังไม่ได้เลือกหมุดผู้เข้าร่วม');
-            S.order = list.map(t => ({ id: t.id, init: d20() + dexBonus(t) }));
+            S.order = list.map(t => { const d = d20(); logInit(t, d); return { id: t.id, init: d + dexBonus(t) }; });
             sortOrder(); S.round = 1; S.cur = S.order[0].id;
             state.selectedTokenId = S.cur; renderAll(); save(); endPick();
             return showToast(`สุ่มลำดับ ${list.length} ตัวแล้ว (d20 + โบนัส DEX)`);
