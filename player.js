@@ -1,6 +1,6 @@
 /* player.js — ฝั่งผู้เล่นของระบบห้องออนไลน์ (D&D Battle Map)
    - เครื่องมือ: เลือก/ย้ายหมุด, เลื่อนฉาก, วัดระยะทาง, พื้นที่สกิล (AoE)
-   - นำเข้าไฟล์ตัวละคร (.JSON) จากแอปคู่หูลงกระดานเป็นหมุดของตัวเอง
+   - นำเข้าไฟล์ตัวละคร (.JSON) จากแอปคู่หูลงกระดานเป็นหมุดของตัวเอง พร้อมอัปโหลดรูปหมุดเองได้
    - ประวัติการทอยเต๋า + ลูกเต๋า 3D ลอยทับจอ (dice-roller.js)
    - ดูข้อมูลหมุด: ตัวเอง (ดู+แก้ไข/ทอย/ใช้สกิลได้ครบ), ผู้เล่นอื่น (ดูสเตตัสได้), ศัตรู/NPC (ดูได้เมื่อ DM กดอนุญาต) */
 (function () {
@@ -34,6 +34,24 @@
     function toast(msg) {
         const el = $('toast'); el.textContent = msg; el.classList.add('on');
         clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('on'), 2800);
+    }
+
+    function resizeAvatar(file, cb) {
+        if (!file || !file.type.startsWith('image/')) return toast('กรุณาเลือกไฟล์รูปภาพ');
+        const r = new FileReader();
+        r.onload = ev => {
+            const im = new Image();
+            im.onload = () => {
+                const c = document.createElement('canvas');
+                c.width = c.height = 160;
+                const g = c.getContext('2d'), s = Math.min(im.width, im.height);
+                g.drawImage(im, (im.width - s) / 2, (im.height - s) / 2, s, s, 0, 0, 160, 160);
+                cb(c.toDataURL('image/webp', 0.82));
+            };
+            im.onerror = () => toast('อ่านไฟล์รูปภาพไม่สำเร็จ');
+            im.src = ev.target.result;
+        };
+        r.readAsDataURL(file);
     }
 
     const cv = $('cv'), ctx = cv.getContext('2d'), stage = $('stage');
@@ -94,8 +112,23 @@
                 const d = JSON.parse(ev.target.result);
                 const ch = Array.isArray(d.chars) ? d.chars[0] : (Array.isArray(d) ? d[0] : d);
                 if (!ch || typeof ch !== 'object') return toast('ไม่พบข้อมูลตัวละครในไฟล์ JSON');
-                send({ t: 'import', char: ch });
-                toast('ส่งข้อมูลตัวละครให้ DM นำเข้ากระดานแล้ว...');
+                const rawAv = ch.img || ch.avatar || ch.image || (ch.hr && ch.hr.avatar) || '';
+                if (typeof rawAv === 'string' && rawAv.startsWith('data:image/') && rawAv.length > 220 * 1024) {
+                    const im = new Image();
+                    im.onload = () => {
+                        const c = document.createElement('canvas'); c.width = c.height = 160;
+                        const g = c.getContext('2d'), s = Math.min(im.width, im.height);
+                        g.drawImage(im, (im.width - s) / 2, (im.height - s) / 2, s, s, 0, 0, 160, 160);
+                        ch.img = c.toDataURL('image/webp', 0.82);
+                        send({ t: 'import', char: ch });
+                        toast('ส่งข้อมูลตัวละครให้ DM นำเข้ากระดานแล้ว...');
+                    };
+                    im.src = rawAv;
+                } else {
+                    if (rawAv && !ch.img) ch.img = rawAv;
+                    send({ t: 'import', char: ch });
+                    toast('ส่งข้อมูลตัวละครให้ DM นำเข้ากระดานแล้ว...');
+                }
             } catch (err) { toast('อ่านไฟล์ JSON ไม่สำเร็จ'); }
         };
         r.readAsText(f);
@@ -160,9 +193,10 @@
             <button class="btn" onclick="location.href='lobby.html'">กลับหน้าล็อบบี้</button>`);
         $('go').onclick = () => {
             const n = $('inName').value.trim().slice(0, 24); if (!n) return;
+            const pwVal = needPw ? $('inPw').value : undefined;
             sess.name = n; saveSess(); try { localStorage.setItem('mapdd_name', n); } catch (e) { }
             showBox('<h2>กำลังเข้าห้อง...</h2><div class="spinner"></div>');
-            connect(needPw ? $('inPw').value : undefined);
+            connect(pwVal);
         };
     }
 
@@ -179,8 +213,10 @@
                 <div style="flex:1;min-width:0"><div style="font-weight:700;font-size:14px">${esc(t.name)}</div><div style="font-size:11px;color:#94a3b8">${esc(who)}</div></div>
             </div>`;
         }).join('');
-        showBox(`<h2>เลือกตัวละครของคุณ</h2><p>หรือกดปุ่ม "+ นำเข้าตัวละคร" ด้านบนเพื่ออัปโหลดไฟล์ของตัวเอง</p>${rows || '<p>ยังไม่มีตัวละครผู้เล่นบนแมพ</p>'}
+        showBox(`<h2>เลือกตัวละครของคุณ</h2><p>เลือกตัวละครที่ว่างอยู่ หรือนำเข้าไฟล์ตัวละคร (.JSON) ของคุณเอง</p>${rows || '<p>ยังไม่มีตัวละครผู้เล่นบนแมพ</p>'}
+            <button class="btn primary" id="pickImportBtn">+ นำเข้าตัวละครจากไฟล์ (.JSON)</button>
             <button class="btn" id="specBtn">เล่นเป็นผู้ชม (ยังไม่เลือกตัวละคร)</button>`);
+        $('pickImportBtn').onclick = () => { pickOpen = false; hideBox(); $('importCharFile').click(); };
         $('box').querySelectorAll('.pick:not(.taken)').forEach(el => el.onclick = () => {
             send({ t: 'claim', tokenId: el.dataset.tid }); pickOpen = false; hideBox();
         });
@@ -413,6 +449,9 @@
                 <span style="font-size:11px;color:#94a3b8">Lv.</span><input type="number" class="inp" id="shLv" value="${t.level || 1}" min="1" max="30" style="width:52px;text-align:center">
                 <span style="font-size:11px;color:#94a3b8">💰 เงิน</span><input type="number" class="inp" id="shGold" value="${cx.gold || 0}" min="0" style="width:84px;text-align:center">
                 <input type="color" id="shColor" value="${esc(t.color || '#10b981')}" style="width:30px;height:28px;border:none;background:none;cursor:pointer" title="สีขอบหมุด">
+                <label class="sbtn em" style="cursor:pointer;margin-left:auto" title="อัปโหลดรูปโปรไฟล์หมุด">
+                    🖼️ รูปหมุด<input type="file" id="shAvFile" accept="image/*" style="display:none">
+                </label>
             </div>` : ''}
         </div>`;
 
@@ -486,6 +525,17 @@
         $('shCls').onchange = e => sendEdit(t, { charClass: e.target.value });
         $('shLv').onchange = e => sendEdit(t, { level: Number(e.target.value) });
         $('shColor').onchange = e => sendEdit(t, { color: e.target.value });
+        $('shAvFile').onchange = e => {
+            const f = e.target.files[0]; e.target.value = '';
+            if (!f) return;
+            resizeAvatar(f, dataUrl => {
+                const im = new Image();
+                im.onload = () => avMap.set(t.id, im);
+                im.src = dataUrl;
+                send({ t: 'av', id: t.id, data: dataUrl });
+                toast('อัปโหลดรูปหมุดแล้ว');
+            });
+        };
         $('shGold').onchange = e => sendEdit(t, { cx: { gold: Number(e.target.value) } });
         $('shHp').onchange = e => sendEdit(t, { hp: Number(e.target.value) });
         $('shMp').onchange = e => sendEdit(t, { mp: Number(e.target.value) });
@@ -521,7 +571,7 @@
             if (it.u === 'hp' || it.u === 'mp') {
                 const rSum = Array.from({ length: d[0].n }, () => 1 + Math.floor(Math.random() * d[0].s)).reduce((a, x) => a + x, 0);
                 if (it.u === 'hp') patch.hp = Math.min(t.maxHp, (Number(t.hp) || 0) + rSum);
-                else patch.mp = Math.min(t.maxMp, (patch.mp ?? Number(t.mp) || 0) + rSum);
+                else patch.mp = Math.min(t.maxMp, ((patch.mp ?? Number(t.mp)) || 0) + rSum);
                 playerRollAction(t, `${it.a} (ฟื้น ${it.u.toUpperCase()})`, 'heal', d, 0, patch);
             } else if (it.u === 'check') {
                 const k = KEYS.includes(it.ck) ? it.ck : 'DEX';

@@ -376,7 +376,18 @@ function onText(ws, raw) {
         } else if (t === 'aoe') {
             if (r.dm) send(r.dm, { t: 'aoe', pid: p.pid, op: cleanStr(m.op, 12), tpl: m.tpl, id: cleanId(m.id) });
         } else if (t === 'import') {
-            if (r.dm && m.char && typeof m.char === 'object') send(r.dm, { t: 'import', pid: p.pid, char: m.char });
+            if (!rateOk(ws.ip, 5, 30)) return;
+            if (r.dm && m.char && typeof m.char === 'object' && !Array.isArray(m.char)) {
+                if (JSON.stringify(m.char).length <= 350 * 1024) {
+                    send(r.dm, { t: 'import', pid: p.pid, char: m.char });
+                }
+            }
+        } else if (t === 'av') {
+            if (!rateOk(ws.ip, 5, 30)) return;
+            const id = cleanId(m.id);
+            if (id && r.owners[id] === p.pid && imgOk(m.data, 256 * 1024)) {
+                if (r.dm) send(r.dm, { t: 'av', pid: p.pid, id, data: m.data });
+            }
         } else if (t === 'edit') {
             const id = cleanId(m.id);
             if (!id || r.owners[id] !== p.pid) return;

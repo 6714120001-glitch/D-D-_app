@@ -80,6 +80,7 @@
             case 'move': applyMove(m, 0); break;
             case 'aoe': applyPlayerAoe(m); break;
             case 'import': applyPlayerImport(m); break;
+            case 'av': applyPlayerAvatar(m); break;
             case 'edit': applyPlayerEdit(m); break;
             case 'roll': applyPlayerRoll(m); break;
             case 'closed': forget(); toast('ปิดห้องแล้ว'); break;
@@ -165,7 +166,7 @@
         toast(`${p ? p.name : 'ผู้เล่น'} เลือก ${t.name}`);
     }
 
-    // ---------- คำสั่งจากผู้เล่น (ย้าย / AoE / นำเข้า / แก้ไขตัวละคร / ทอยเต๋า) ----------
+    // ---------- คำสั่งจากผู้เล่น (ย้าย / AoE / นำเข้า / รูปหมุด / แก้ไขตัวละคร / ทอยเต๋า) ----------
     function applyMove(m, tries) {
         if (S.owners[m.id] !== m.pid) return;
         if (room && room.locked) return;
@@ -229,8 +230,8 @@
             defMod: ch.defMod != null ? Math.max(-20, Math.min(50, Math.round(Number(ch.defMod)) || 0)) : 0,
             extra: {}
         };
-        const avatar = safeImg(ch.img);
-        if (avatar) { const im = new Image(); im.src = avatar; avatarCache[avatar] = im; }
+        const rawAv = ch.img || ch.avatar || ch.image || (ch.hr && ch.hr.avatar) || '';
+        const avatar = safeImg(rawAv);
         const r = container.getBoundingClientRect();
         const center = screenToWorld(r.width / 2, r.height / 2);
         const pos = snapPositionToGrid(center.x, center.y, 1);
@@ -243,11 +244,36 @@
             conditions: [], skills: [], inventory: [], cx,
             hr: { st: { STR: g('STR'), DEX: g('DEX'), CON: g('CON'), INT: g('INT'), WIS: g('WIS'), CHA: g('CHA') }, dmg: bn(g('STR')) + bn(g('DEX')), checks, baseHp, baseMp }
         });
+        if (avatar) {
+            const im = new Image();
+            im.onload = () => { avatarCache[avatar] = im; renderAll(); schedule(); };
+            im.src = avatar;
+            avatarCache[avatar] = im;
+        }
         if (window.mapddPlaceAtSpawn) window.mapddPlaceAtSpawn(t);
         state.tokens.push(t);
         setOwner(m.pid, t.id);
         renderAll(); saveToLocalStorage();
         toast(`${p.name} นำเข้าตัวละคร "${t.name}" ลงกระดานแล้ว`);
+    }
+
+    function applyPlayerAvatar(m) {
+        if (S.owners[m.id] !== m.pid) return;
+        const t = state.tokens.find(x => x.id === m.id);
+        if (!t || typeof m.data !== 'string' || !m.data.startsWith('data:image/')) return;
+        const avatar = safeImg(m.data);
+        if (!avatar) return;
+        const im = new Image();
+        im.onload = () => {
+            avatarCache[avatar] = im;
+            t.avatar = avatar;
+            t.emoji = '';
+            delete sent.av[t.id];
+            renderAll();
+            saveToLocalStorage();
+            if (typeof renderInspector === 'function' && getSelectedToken && getSelectedToken()?.id === t.id) renderInspector();
+        };
+        im.src = avatar;
     }
 
     function applyPlayerEdit(m) {
