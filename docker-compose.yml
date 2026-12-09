@@ -4,17 +4,21 @@ services:
     container_name: dnd-battlemap
     restart: unless-stopped
     read_only: true                 # ระบบไฟล์ของคอนเทนเนอร์อ่านอย่างเดียว (เขียนได้เฉพาะ ./data)
-    cap_drop: [ALL]
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     pids_limit: 200
     mem_limit: 512m
     ports:
-      - "3000:3000"          # ถ้าจะเปิดผ่านอุโมงค์อย่างเดียว เปลี่ยนเป็น "127.0.0.1:3000:3000"
+      - "127.0.0.1:3000:3000"      # เปิดรับเฉพาะจากเครื่องตัวเอง เพื่อส่งต่อเข้า Cloudflare Tunnel
     volumes:
-      - ./data:/data         # ห้อง/ผู้เล่น/ตำแหน่งหมุดล่าสุด อยู่หลังรีสตาร์ต
+      - ./data:/data               # ห้อง/ผู้เล่น/ตำแหน่งหมุดล่าสุด อยู่หลังรีสตาร์ต
     environment:
+      - DATA_DIR=/data
       - MAX_ROOMS=50
       - MAX_MSG_MB=12
       - ROOM_TTL_H=48
-      # - TRUST_PROXY=1       # เปิดเฉพาะเมื่อมีอุโมงค์/พร็อกซีของเราอยู่ข้างหน้า (ไม่งั้นข้อมูลที่อยู่ไอพีปลอมได้)
+      - TRUST_PROXY=1
