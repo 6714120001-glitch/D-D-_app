@@ -13,7 +13,34 @@
     if (!S.owners || typeof S.owners !== 'object') S.owners = {};
     const saveS = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } };
     const toast = m => { try { showToast(m); } catch (e) { } };
-    const esc = s => escapeHtml(s);
+    // escape ครบ & < > " ' ` (ไม่พึ่ง escapeHtml ภายนอก)
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"'`]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c]));
+    // ล้างข้อความจากผู้เล่น: ตัดอักขระควบคุมและ < > " ` ทิ้งตั้งแต่ขาเข้า (กัน XSS ชั้นที่สอง ต่อให้จุดแสดงผลลืม escape)
+    const txt = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f<>"`]/g, '').trim().slice(0, n);
+    // ล้างอ็อบเจ็กต์ที่ผู้เล่นส่งมา: ตัดคีย์อันตราย (__proto__ ฯลฯ) จำกัดความลึก/จำนวน/ความยาว
+    const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    function cleanObj(v, depth) {
+        depth = depth || 0;
+        if (v == null) return null;
+        if (typeof v === 'string') return v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f<>]/g, '').slice(0, 400);
+        if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+        if (typeof v === 'boolean') return v;
+        if (depth >= 3) return null;
+        if (Array.isArray(v)) return v.slice(0, 20).map(x => cleanObj(x, depth + 1));
+        if (typeof v === 'object') {
+            const o = {}; let n = 0;
+            for (const k of Object.keys(v)) {
+                if (BAD_KEYS.has(k) || !/^[A-Za-z0-9_]{1,24}$/.test(k)) continue;
+                if (++n > 30) break;
+                o[k] = cleanObj(v[k], depth + 1);
+            }
+            return o;
+        }
+        return null;
+    }
+    const cleanList = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x === 'object' && !Array.isArray(x)).slice(0, 80).map(x => cleanObj(x, 0));
+    const importAt = {};   // เวลานำเข้าตัวละครล่าสุดของผู้เล่นแต่ละคน (กันสแปม)
+    const MAX_TOKENS = 200;
 
     let ws = null, st = 'off', room = null, roster = [], retry = 0, rtimer = 0, hint = '', wantCreate = null, everOpen = false, stopped = false;
     let panel = null, panelOpen = false, rev = 0, syncTimer = 0;
@@ -73,7 +100,7 @@
             case 'resumed':
                 room = m.room; roster = m.players || []; send({ t: 'owners', owners: S.owners }); fullSync(); paint(); break;
             case 'roster': roster = m.players || []; pruneOwners(); paint(); break;
-            case 'request': toast(`${m.name} ขอเข้าห้อง`); panelOpen = true; paint(); break;
+            case 'request': toast(`${txt(m.name, 24)} ขอเข้าห้อง`); panelOpen = true; paint(); break;
             case 'room': room = m.room; paint(); break;
             case 'claim': doClaim(m); break;
             case 'release': setOwner(m.pid, null); break;
@@ -163,7 +190,7 @@
         if (cur && cur !== m.pid) return tell(m.pid, 'ตัวละครนี้มีเจ้าของแล้ว');
         setOwner(m.pid, t.id);
         const p = roster.find(x => x.pid === m.pid);
-        toast(`${p ? p.name : 'ผู้เล่น'} เลือก ${t.name}`);
+        toast(`${p ? txt(p.name, 24) : 'ผู้เล่น'} เลือก ${txt(t.name, 40)}`);
     }
 
     // ---------- คำสั่งจากผู้เล่น (ย้าย / AoE / นำเข้า / รูปหมุด / แก้ไขตัวละคร / ทอยเต๋า) ----------
@@ -188,12 +215,13 @@
     function applyPlayerAoe(m) {
         if (!Array.isArray(state.aoeTemplates)) state.aoeTemplates = [];
         if (m.op === 'add' && m.tpl && typeof m.tpl === 'object') {
+            if (state.aoeTemplates.length >= 100) return;
             const shape = m.tpl.shape === 'square' ? 'square' : 'circle';
             const radiusFeet = Math.min(500, Math.max(5, Math.round(Number(m.tpl.radiusFeet) || 20)));
             const x = Math.max(0, Math.min(state.mapWidth, Number(m.tpl.x) || 0));
             const y = Math.max(0, Math.min(state.mapHeight, Number(m.tpl.y) || 0));
             const color = safeColor(m.tpl.color, '#ef4444');
-            const label = String(m.tpl.label || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
+            const label = txt(m.tpl.label, 40);
             state.aoeTemplates.push({ id: 'aoe-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), shape, color, radiusFeet, x, y, label });
             renderAll(); saveToLocalStorage();
         } else if (m.op === 'del' && m.id) {
@@ -207,11 +235,15 @@
         const p = roster.find(x => x.pid === m.pid);
         if (!p || p.status !== 'approved') return;
         const ch = m.char;
+        if (!ch || typeof ch !== 'object' || Array.isArray(ch)) return;
+        if (Date.now() - (importAt[m.pid] || 0) < 10000) return toast('นำเข้าถี่เกินไป รอสักครู่');   // 1 ครั้ง / 10 วินาที / คน
+        if (state.tokens.length >= MAX_TOKENS) return toast('หมุดบนกระดานเต็มแล้ว นำเข้าเพิ่มไม่ได้');
+        importAt[m.pid] = Date.now();
         const st = ch.st || ch.stats || {};
         const g = k => { const v = Number(st[k] ?? st[k.toLowerCase()] ?? 5); return Number.isFinite(v) ? Math.max(-10, Math.min(99, Math.round(v))) : 5; };
         const bn = v => Math.floor(Math.max(0, (Number(v) || 0) - 5) / 3);
         const CHECK_N = { STR: 4, DEX: 3, CON: 3, INT: 4, WIS: 3, CHA: 3 };
-        const lv = Math.max(1, Math.min(30, Number(ch.lv ?? ch.level ?? 1)));
+        const lv = Math.max(1, Math.min(30, Math.round(Number(ch.lv ?? ch.level ?? 1)) || 1));
         const hpA = Array.isArray(ch.hp) ? ch.hp : [ch.hp, ch.hp];
         const mpA = Array.isArray(ch.mp) ? ch.mp : [ch.mp, ch.mp];
         const baseHp = Math.max(1, Number(hpA[1]) || 10);
@@ -222,7 +254,7 @@
         const mp = Math.min(maxMp, mpA[0] == null ? maxMp : Math.max(0, Number(mpA[0]) || 0));
         const checks = {}; Object.keys(CHECK_N).forEach(k => { checks[k] = Math.floor(g(k) / CHECK_N[k]) - (g(k) < 6 ? 1 : 0); });
         const ac = Number(ch.ac) > 0 ? Number(ch.ac) : 10 + checks.DEX;
-        const lst = v => (Array.isArray(v) ? v : []).filter(x => x && typeof x === 'object').slice(0, 80).map(x => JSON.parse(JSON.stringify(x)));
+        const lst = cleanList;
         const cx = {
             eq: lst(ch.eq), ab: lst(ch.ab), mg: lst(ch.mg), bag: lst(ch.bag), buff: lst(ch.buff),
             gold: Math.max(0, Math.min(9999999, Math.round(Number(ch.gold)) || 0)),
@@ -237,8 +269,8 @@
         const pos = snapPositionToGrid(center.x, center.y, 1);
         const t = ensureTokenRpgData({
             id: 'tok-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
-            name: String(ch.name || p.name || 'ผู้เล่น').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40),
-            faction: 'player', charClass: String(ch.class || ch.charClass || '').slice(0, 40), level: lv,
+            name: txt(ch.name || p.name || 'ผู้เล่น', 40) || 'ผู้เล่น',
+            faction: 'player', charClass: txt(ch.class || ch.charClass || '', 40), level: lv,
             baseAc: ac, ac, hp, maxHp, mp, maxMp, size: 1, color: safeColor(ch.color, '#10b981'),
             emoji: avatar ? '' : '⚔️', avatar, x: pos.x, y: pos.y,
             conditions: [], skills: [], inventory: [], cx,
@@ -254,7 +286,7 @@
         state.tokens.push(t);
         setOwner(m.pid, t.id);
         renderAll(); saveToLocalStorage();
-        toast(`${p.name} นำเข้าตัวละคร "${t.name}" ลงกระดานแล้ว`);
+        toast(`${txt(p.name, 24)} นำเข้าตัวละคร "${txt(t.name, 40)}" ลงกระดานแล้ว`);
     }
 
     function applyPlayerAvatar(m) {
@@ -281,14 +313,14 @@
         const t = state.tokens.find(x => x.id === m.id);
         if (!t || !m.patch || typeof m.patch !== 'object') return;
         const p = m.patch;
-        if (p.name != null) t.name = String(p.name).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || t.name;
-        if (p.charClass != null) t.charClass = String(p.charClass).slice(0, 40);
+        if (p.name != null) t.name = txt(p.name, 40) || t.name;
+        if (p.charClass != null) t.charClass = txt(p.charClass, 40);
         if (p.level != null) { t.level = Math.max(1, Math.min(30, Math.round(Number(p.level)) || 1)); if (window.mapddRecalcStats) window.mapddRecalcStats(t, true); }
         if (p.hp != null) t.hp = Math.max(0, Math.min(t.maxHp, Math.round(Number(p.hp)) || 0));
         if (p.mp != null) t.mp = Math.max(0, Math.min(t.maxMp, Math.round(Number(p.mp)) || 0));
         if (p.color != null) t.color = safeColor(p.color, t.color);
-        if (p.emoji != null) t.emoji = String(p.emoji).slice(0, 8);
-        if (Array.isArray(p.conditions)) t.conditions = p.conditions.map(x => String(x).slice(0, 24)).slice(0, 12);
+        if (p.emoji != null) t.emoji = txt(p.emoji, 8);
+        if (Array.isArray(p.conditions)) t.conditions = p.conditions.map(x => txt(x, 24)).filter(Boolean).slice(0, 12);
         if (p.st && typeof p.st === 'object') {
             if (!t.hr) t.hr = { st: { STR: 5, DEX: 5, CON: 5, INT: 5, WIS: 5, CHA: 5 }, dmg: 0, checks: {}, baseHp: t.maxHp, baseMp: t.maxMp };
             ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'].forEach(k => {
@@ -299,7 +331,7 @@
         if (p.cx && typeof p.cx === 'object') {
             const c = window.mapddEnsureCx ? window.mapddEnsureCx(t) : (t.cx || {});
             ['eq', 'ab', 'mg', 'bag', 'buff'].forEach(l => {
-                if (Array.isArray(p.cx[l])) c[l] = p.cx[l].filter(x => x && typeof x === 'object').slice(0, 80);
+                if (Array.isArray(p.cx[l])) c[l] = cleanList(p.cx[l]);
             });
             if (p.cx.gold != null) c.gold = Math.max(0, Math.min(9999999, Math.round(Number(p.cx.gold)) || 0));
             if (p.cx.acMod != null) c.acMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.acMod)) || 0));
@@ -315,20 +347,21 @@
         if (tok && hidden(tok)) return;
         const cleanEntry = {
             ts: Date.now(), tid: tok ? tok.id : '',
-            who: tok ? tok.name : String(e.who || 'ผู้เล่น').slice(0, 40),
+            who: tok ? tok.name : (txt(e.who, 40) || 'ผู้เล่น'),
             faction: tok ? (tok.faction || 'player') : 'player',
             color: safeColor(tok ? tok.color : e.color, '#10b981'),
-            what: String(e.what || 'ทอยเต๋า').slice(0, 60),
+            what: txt(e.what, 60) || 'ทอยเต๋า',
             kind: ['attack', 'heal', 'check', 'initiative'].includes(e.kind) ? e.kind : '',
-            dice: Array.isArray(e.dice) ? e.dice.slice(0, 12).map(d => ({ s: Number(d.s) || 20, r: Number(d.r) || 1, dim: !!d.dim })) : [],
+            dice: Array.isArray(e.dice) ? e.dice.slice(0, 12).filter(d => d && typeof d === 'object').map(d => ({ s: Math.max(2, Math.min(100, Math.round(Number(d.s)) || 20)), r: Math.max(1, Math.min(100, Math.round(Number(d.r)) || 1)), dim: !!d.dim })) : [],
             mod: Math.round(Number(e.mod)) || 0,
             total: Math.round(Number(e.total)) || 0
         };
         if (window.mapddRollLog) window.mapddRollLog(cleanEntry, true);
-        if (Array.isArray(m.dice) && m.dice.length) {
-            window.dispatchEvent(new CustomEvent('mapdd:roll', { detail: { dice: m.dice, label: String(m.label || cleanEntry.who).slice(0, 80), text: String(m.text || '').slice(0, 80) } }));
+        const lbl = txt(m.label, 80) || txt(cleanEntry.who, 80), txtm = txt(m.text, 80);
+        if (cleanEntry.dice.length) {
+            window.dispatchEvent(new CustomEvent('mapdd:roll', { detail: { dice: cleanEntry.dice, label: lbl, text: txtm } }));
         }
-        send({ t: 'roll', entry: cleanEntry, dice: cleanEntry.dice, label: m.label || cleanEntry.who, text: m.text || '' });
+        send({ t: 'roll', entry: cleanEntry, dice: cleanEntry.dice, label: lbl, text: txtm });
     }
 
     // ---------- ดักจับการทอยจากฝั่ง DM เพื่อส่งต่อให้ผู้เล่น ----------
@@ -364,7 +397,7 @@
         const t = state.tokens.find(x => x.id === id); if (!t) return;
         t.publicSheet = !t.publicSheet;
         saveToLocalStorage(); renderInspector();
-        toast(t.publicSheet ? `เปิดเผยสเตตัสของ ${t.name} ให้ผู้เล่นดูแล้ว` : `ซ่อนสเตตัสของ ${t.name} จากผู้เล่นแล้ว`);
+        toast(t.publicSheet ? `เปิดเผยสเตตัสของ ${txt(t.name, 40)} ให้ผู้เล่นดูแล้ว` : `ซ่อนสเตตัสของ ${txt(t.name, 40)} จากผู้เล่นแล้ว`);
     };
     const origInspector = window.renderInspector;
     window.renderInspector = function () {
@@ -378,9 +411,14 @@
                 <div class="text-[11px] font-bold text-sky-300">🌐 สิทธิ์ดูสเตตัส (ผู้เล่นออนไลน์)</div>
                 <div class="text-[10px] text-slate-400">${pub ? 'ผู้เล่นกดดู HP/AC/สเตตัสตัวนี้ได้' : 'ผู้เล่นเห็นแค่ชื่อกับรูป (ปกปิดสเตตัส)'}</div>
             </div>
-            <button onclick="mapddTogglePublicSheet('${t.id}')" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold shrink-0 ${pub ? 'bg-emerald-600 text-white' : 'bg-vtt-bg border border-vtt-border text-slate-300 hover:bg-slate-800'}">${pub ? '👁️ เปิดเผยอยู่' : '🔒 ปกปิดอยู่'}</button>
+            <button data-pubsheet="${esc(t.id)}" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold shrink-0 ${pub ? 'bg-emerald-600 text-white' : 'bg-vtt-bg border border-vtt-border text-slate-300 hover:bg-slate-800'}">${pub ? '👁️ เปิดเผยอยู่' : '🔒 ปกปิดอยู่'}</button>
         </div>`);
     };
+
+    document.addEventListener('click', e => {
+        const b = e.target.closest && e.target.closest('[data-pubsheet]');
+        if (b) window.mapddTogglePublicSheet(b.getAttribute('data-pubsheet'));
+    });
 
     // ---------- แผงห้อง ----------
     const DOT = { on: '#22c55e', connecting: '#f59e0b', off: '#ef4444' };

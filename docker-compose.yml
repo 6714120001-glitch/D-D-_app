@@ -3,22 +3,37 @@ services:
     build: .
     container_name: dnd-battlemap
     restart: unless-stopped
+    init: true                      # ให้ tini เป็น PID 1 (รับสัญญาณปิดเครื่องถูกต้อง ไม่มี process ซอมบี้)
     read_only: true                 # ระบบไฟล์ของคอนเทนเนอร์อ่านอย่างเดียว (เขียนได้เฉพาะ ./data)
     tmpfs:
-      - /tmp
+      - /tmp:size=16m,noexec,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 200
+    pids_limit: 100
     mem_limit: 512m
+    memswap_limit: 512m             # ห้ามใช้ swap เกิน mem_limit
+    cpus: 1.0                       # กันกินซีพียูทั้งเครื่องตอนถูกถล่ม
+    ulimits:
+      nofile: 2048
+      nproc: 200
+    logging:                        # กัน log โตจนเต็มดิสก์
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    stop_grace_period: 10s
     ports:
       - "127.0.0.1:3000:3000"      # เปิดรับเฉพาะจากเครื่องตัวเอง เพื่อส่งต่อเข้า Cloudflare Tunnel
     volumes:
       - ./data:/data               # ห้อง/ผู้เล่น/ตำแหน่งหมุดล่าสุด อยู่หลังรีสตาร์ต
     environment:
       - DATA_DIR=/data
-      - MAX_ROOMS=50
+      - MAX_ROOMS=20
+      - MAX_ROOMS_PER_IP=5
+      - MAX_CONN_PER_IP=20
+      - MAX_CONN=200
       - MAX_MSG_MB=12
       - ROOM_TTL_H=48
-      - TRUST_PROXY=1
+      - TRUST_PROXY=1               # ใช้ CF-Connecting-IP จาก Cloudflare (พอร์ตเปิดแค่ 127.0.0.1 จึงปลอมจากข้างนอกไม่ได้)

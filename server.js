@@ -24,10 +24,17 @@ const randCode = n => Array.from(crypto.randomBytes(n), b => ALPH[b % ALPH.lengt
 const randHex = n => crypto.randomBytes(n).toString('hex');
 const eq = (a, b) => {
     const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || ''));
-    return x.length === y.length && crypto.timingSafeEqual(x, y);
+    return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 const cleanStr = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, n);
-const cleanId = v => (/^[A-Za-z0-9_-]{1,64}$/.test(String(v || '')) ? String(v) : '');
+const RESERVED = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty', 'toString', 'valueOf']);
+const cleanId = v => { const s = String(v || ''); return (/^[A-Za-z0-9_-]{1,64}$/.test(s) && !RESERVED.has(s)) ? s : ''; };
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const getP = (r, id) => (id && hasOwn(r.players, id)) ? r.players[id] : null;   // กัน pid แปลก ๆ เช่น __proto__ / toString
+const ownerOf = (r, id) => (id && hasOwn(r.owners, id)) ? r.owners[id] : undefined;
+const jsonLen = v => { try { return JSON.stringify(v).length; } catch (e) { return Infinity; } };
+const MAX_ROOMS_PER_IP = Math.max(1, Number(process.env.MAX_ROOMS_PER_IP) || 3);
+const MAX_AV_PER_ROOM = 200;
 const imgOk = (s, max) => typeof s === 'string' && s.length <= max && /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(s);
 
 function hashPw(pw) {
@@ -50,6 +57,12 @@ function saveRoom(r) {
     try { fs.writeFileSync(tmp, JSON.stringify(o)); fs.renameSync(tmp, rFile(r.code)); }
     catch (e) { try { fs.unlinkSync(tmp); } catch (_) { } console.error('saveRoom:', e.message); }
 }
+function saveRoomSoon(r) {
+    if (r._st) return;
+    r._st = setTimeout(() => { r._st = null; if (rooms.get(r.code) === r) saveRoom(r); }, 1500);
+    if (r._st.unref) r._st.unref();
+}
+function flushAll() { rooms.forEach(r => { if (r._st) { clearTimeout(r._st); r._st = null; } saveRoom(r); }); }
 for (const f of fs.readdirSync(DATA_DIR)) {
     if (!/^[A-Z0-9]{6}\.json$/.test(f)) continue;
     try {
@@ -87,11 +100,20 @@ setInterval(() => {
 // ---------- HTTP (ไฟล์คงที่ + /healthz) ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
     '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon' };
-const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 const ALLOWED_EXT = new Set(Object.keys(MIME));
+// อนุญาตเสิร์ฟเฉพาะไฟล์ที่มีอยู่ในโฟลเดอร์แอปตอนเริ่มเซิร์ฟเวอร์ (ไม่รวม server.js และไฟล์ที่ขึ้นต้นด้วย .)
+const PUBLIC_FILES = new Set(fs.readdirSync(ROOT).filter(f =>
+    /^[A-Za-z0-9._-]+$/.test(f) && !f.startsWith('.') && f.toLowerCase() !== 'server.js' && ALLOWED_EXT.has(path.extname(f).toLowerCase())));
 
 function clientIp(req) {
-    if (TRUST_PROXY) { const x = req.headers['x-forwarded-for']; if (x) return String(x).split(',')[0].trim(); }
+    if (TRUST_PROXY) {
+        // Cloudflare เป็นคนตั้ง CF-Connecting-IP เอง (ปลอมจากฝั่งผู้เล่นไม่ได้) ส่วน X-Forwarded-For "ตัวแรก" ผู้โจมตีใส่เองได้
+        const cf = req.headers['cf-connecting-ip'];
+        if (cf) return String(cf).trim().slice(0, 64);
+        const x = req.headers['x-forwarded-for'];
+        if (x) { const parts = String(x).split(',').map(v => v.trim()).filter(Boolean); if (parts.length) return parts[parts.length - 1].slice(0, 64); }
+    }
     return req.socket.remoteAddress || '';
 }
 const ipBuckets = new Map();
@@ -104,30 +126,48 @@ function rateOk(ip, cost, cap) {
     b.n -= cost; return true;
 }
 
-const server = http.createServer((req, res) => {
+function handleHttp(req, res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Strict-Transport-Security', 'max-age=15552000');
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
-    const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    let urlPath;
+    try { urlPath = decodeURIComponent((req.url || '/').split('?')[0]); }
+    catch (e) { res.writeHead(400); return res.end(); }          // URL เสีย เช่น /%E0%A4%A  (เดิมทำให้เซิร์ฟเวอร์ crash)
     if (urlPath === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
     const rel = urlPath === '/' ? 'lobby.html' : urlPath.replace(/^\/+/, '');
-    if (!rel || rel.includes('/') || rel.includes('\\') || rel.startsWith('.')) { res.writeHead(404); return res.end(); }
+    if (!PUBLIC_FILES.has(rel)) { res.writeHead(404); return res.end(); }
     const ext = path.extname(rel).toLowerCase();
-    if (!ALLOWED_EXT.has(ext) || rel === 'server.js') { res.writeHead(404); return res.end(); }
-    const file = path.join(ROOT, rel);
-    if (!file.startsWith(ROOT + path.sep)) { res.writeHead(403); return res.end(); }
-    fs.readFile(file, (err, buf) => {
+    fs.readFile(path.join(ROOT, rel), (err, buf) => {
         if (err) { res.writeHead(404); return res.end(); }
         res.writeHead(200, { 'Content-Type': MIME[ext], 'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300' });
         res.end(req.method === 'HEAD' ? undefined : buf);
     });
+}
+const server = http.createServer((req, res) => {
+    try { handleHttp(req, res); }
+    catch (e) { console.error('http:', e.message); try { if (!res.headersSent) res.writeHead(500); res.end(); } catch (_) { } }
 });
+server.requestTimeout = 15e3; server.headersTimeout = 10e3; server.keepAliveTimeout = 5e3; server.maxHeadersCount = 50;
+server.on('clientError', (err, socket) => { try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch (e) { socket.destroy(); } });
 
 // ---------- WebSocket (RFC 6455 ขั้นต่ำ ไม่มีแพ็กเกจเพิ่ม) ----------
 const ipConns = new Map();
 let totalConns = 0;
+// จำกัดอัตราข้อความต่อการเชื่อมต่อ (กันถล่มเซิร์ฟเวอร์ด้วย state/JSON ใหญ่ ๆ รัว ๆ)
+function wsRate(ws) {
+    const now = Date.now(), b = ws.bk || (ws.bk = { n: 800, t: now });
+    b.n = Math.min(800, b.n + ((now - b.t) / 1000) * 60); b.t = now;
+    if (b.n < 1) return false;
+    b.n -= 1; return true;
+}
+// ขนาดข้อความสูงสุดตามสถานะ: ยังไม่เข้าห้อง 16KB / ผู้เล่น 512KB / DM เต็มที่
+const frameLimit = ws => (ws.role === 'dm' ? MAX_MSG : ws.role === 'player' ? 512 * 1024 : 16 * 1024);
 
 function attachWs(req, socket) {
     const ip = clientIp(req);
@@ -160,8 +200,9 @@ function attachWs(req, socket) {
     };
 
     const pingIv = setInterval(() => { if (!alive) return ws.close(1001); alive = false; ws.ping(); }, 25e3);
+    const hsTimer = setTimeout(() => { if (!ws.room) ws.close(1008); }, 30e3);   // เชื่อมต่อแล้วไม่ทำอะไรใน 30 วิ = ตัดทิ้ง
     const cleanup = () => {
-        ws.open = false; clearInterval(pingIv);
+        ws.open = false; clearInterval(pingIv); clearTimeout(hsTimer);
         totalConns = Math.max(0, totalConns - 1);
         const n = (ipConns.get(ip) || 1) - 1; if (n <= 0) ipConns.delete(ip); else ipConns.set(ip, n);
         onDisconnect(ws);
@@ -169,13 +210,15 @@ function attachWs(req, socket) {
     socket.on('close', cleanup); socket.on('error', () => ws.close());
 
     socket.on('data', chunk => {
+        if (!ws.open) return;
         buf = Buffer.concat([buf, chunk]);
         while (buf.length >= 2) {
             const b0 = buf[0], b1 = buf[1], fin = (b0 & 0x80) !== 0, op = b0 & 0x0f, masked = (b1 & 0x80) !== 0;
             let len = b1 & 0x7f, off = 2;
             if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
             else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-            if (!masked || len > MAX_MSG) return ws.close(1009);
+            const lim = frameLimit(ws);
+            if (!masked || len > lim) return ws.close(1009);
             if (buf.length < off + 4 + len) return;
             const mask = buf.subarray(off, off + 4), raw = buf.subarray(off + 4, off + 4 + len);
             buf = buf.subarray(off + 4 + len);
@@ -186,18 +229,20 @@ function attachWs(req, socket) {
             if (op === 9) { try { socket.write(Buffer.concat([Buffer.from([0x8a, out.length]), out])); } catch (e) { } continue; }
             if (op === 10) { alive = true; continue; }
             if (op === 1 || op === 2) { frag = [out]; fragOp = op; }
-            else if (op === 0 && fragOp) { frag.push(out); if (frag.reduce((a, x) => a + x.length, 0) > MAX_MSG) return ws.close(1009); }
+            else if (op === 0 && fragOp) { frag.push(out); if (frag.reduce((a, x) => a + x.length, 0) > lim) return ws.close(1009); }
             else return ws.close(1002);
             if (fin && fragOp) {
                 const msg = Buffer.concat(frag); frag = []; const was = fragOp; fragOp = 0;
-                if (was === 1) onText(ws, msg.toString('utf8'));
+                if (was === 1) { try { onText(ws, msg.toString('utf8')); } catch (e) { console.error('onText:', e && e.message); } }
             }
         }
     });
 }
 
 server.on('upgrade', (req, socket) => {
-    if ((req.url || '').split('?')[0] !== '/ws' || !req.headers['sec-websocket-key']) { socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); return socket.destroy(); }
+    const wkey = String(req.headers['sec-websocket-key'] || '');
+    if ((req.url || '').split('?')[0] !== '/ws' || !/^[A-Za-z0-9+/]{22}==$/.test(wkey) || String(req.headers.upgrade || '').toLowerCase() !== 'websocket' || req.headers['sec-websocket-version'] !== '13') { socket.write('HTTP/1.1 400 Bad Request\r\n\r\n'); return socket.destroy(); }
+    socket.on('error', () => { });
     const origin = req.headers.origin, host = req.headers.host;
     let ok = !origin;
     if (origin) {
@@ -230,6 +275,7 @@ function sendFullToPlayer(r, ws, pid) {
 }
 
 function onText(ws, raw) {
+    if (!wsRate(ws)) return;
     let m; try { m = JSON.parse(raw); } catch (e) { return; }
     if (!m || typeof m !== 'object' || typeof m.t !== 'string') return;
     const t = m.t;
@@ -238,6 +284,8 @@ function onText(ws, raw) {
         if (ws.room) return;
         if (!rateOk(ws.ip, 5, 10)) return send(ws, { t: 'error', code: 'rate', msg: 'สร้างห้องถี่เกินไป รอสักครู่' });
         if (rooms.size >= MAX_ROOMS) return send(ws, { t: 'error', code: 'full', msg: 'เซิร์ฟเวอร์มีห้องเต็มแล้ว' });
+        let mine = 0; rooms.forEach(x => { if (x.ownerIp === ws.ip) mine++; });
+        if (mine >= MAX_ROOMS_PER_IP) return send(ws, { t: 'error', code: 'full', msg: 'คุณเปิดห้องครบโควตาแล้ว ปิดห้องเก่าก่อน' });
         let code; do { code = randCode(6); } while (rooms.has(code));
         const pw = cleanStr(m.password, 64);
         const r = {
@@ -245,7 +293,7 @@ function onText(ws, raw) {
             max: Math.max(1, Math.min(16, Math.round(Number(m.max)) || 6)),
             policy: m.policy === 'open' ? 'open' : 'approve', locked: false,
             pwHash: pw ? hashPw(pw) : '', dmKey: randHex(24),
-            created: Date.now(), dmSeen: Date.now(),
+            created: Date.now(), dmSeen: Date.now(), ownerIp: ws.ip,
             players: {}, owners: {}, state: null, dm: ws, clients: new Map(), map: null, fog: null, av: new Map(), rolls: []
         };
         rooms.set(code, r); saveRoom(r);
@@ -258,7 +306,7 @@ function onText(ws, raw) {
         const r = rooms.get(cleanStr(m.code, 8).toUpperCase());
         if (!r || !eq(m.dmKey, r.dmKey)) return send(ws, { t: 'error', code: 'resume_failed', msg: 'ไม่พบห้องเดิมหรือกุญแจไม่ถูกต้อง' });
         if (r.dm && r.dm !== ws) { send(r.dm, { t: 'error', code: 'replaced', msg: 'เปิดห้องนี้จากแท็บอื่นแล้ว' }); r.dm.close(); }
-        r.dm = ws; r.dmSeen = Date.now(); ws.room = r; ws.role = 'dm';
+        r.dm = ws; r.dmSeen = Date.now(); r.ownerIp = ws.ip; ws.room = r; ws.role = 'dm';
         saveRoom(r);
         send(ws, { t: 'resumed', room: roomInfo(r), players: pubPlayers(r), owners: r.owners });
         return bcast(r, { t: 'dm', online: true }, true);
@@ -267,9 +315,12 @@ function onText(ws, raw) {
     if (t === 'join') {
         if (ws.room) return;
         const r = rooms.get(cleanStr(m.code, 8).toUpperCase());
-        if (!r) return send(ws, { t: 'error', code: 'not_found', msg: 'ไม่พบรหัสห้องนี้' });
+        if (!r) {
+            if (!rateOk(ws.ip, 1, 20)) return send(ws, { t: 'error', code: 'rate', msg: 'ลองถี่เกินไป' });   // กันไล่เดารหัสห้อง
+            return send(ws, { t: 'error', code: 'not_found', msg: 'ไม่พบรหัสห้องนี้' });
+        }
         const pid = cleanId(m.pid), tok = cleanStr(m.token, 64);
-        let p = pid && r.players[pid];
+        let p = getP(r, pid);
         if (p && eq(tok, p.token)) {
             if (m.name) p.name = cleanStr(m.name, 24) || p.name;
         } else {
@@ -297,21 +348,22 @@ function onText(ws, raw) {
     if (ws.role === 'dm') {
         r.dmSeen = Date.now();
         if (t === 'approve') {
-            const p = r.players[cleanId(m.pid)]; if (!p) return;
+            const p = getP(r, cleanId(m.pid)); if (!p) return;
             if (m.ok) {
                 p.status = 'approved'; saveRoom(r);
                 const c = r.clients.get(p.pid); if (c) sendFullToPlayer(r, c, p.pid);
                 bcastRoster(r);
             } else { kickPid(r, p.pid, 'denied'); saveRoom(r); bcastRoster(r); }
         } else if (t === 'kick') {
-            const pid = cleanId(m.pid); if (!r.players[pid]) return;
+            const pid = cleanId(m.pid); if (!getP(r, pid)) return;
             kickPid(r, pid, 'kicked'); saveRoom(r); bcastRoster(r);
         } else if (t === 'owners') {
             if (!m.owners || typeof m.owners !== 'object') return;
             const next = {};
             for (const [tid, pid] of Object.entries(m.owners)) {
                 const a = cleanId(tid), b = cleanId(pid);
-                if (a && b && r.players[b] && r.players[b].status === 'approved') next[a] = b;
+                const pb = getP(r, b);
+                if (a && b && pb && pb.status === 'approved') next[a] = b;
             }
             r.owners = next; saveRoom(r);
             bcast(r, { t: 'owners', owners: r.owners }, true);
@@ -327,7 +379,7 @@ function onText(ws, raw) {
             else send(ws, { t: 'error', code: 'bad_map', msg: 'รูปแมพใหญ่เกินกำหนดหรือไม่ใช่รูปภาพ' });
         } else if (t === 'av') {
             const id = cleanId(m.id);
-            if (id && imgOk(m.data, 256 * 1024)) { const v = { key: cleanStr(m.key, 80), data: m.data }; r.av.set(id, v); bcast(r, { t: 'av', id, key: v.key, data: v.data }, true); }
+            if (id && (r.av.has(id) || r.av.size < MAX_AV_PER_ROOM) && imgOk(m.data, 256 * 1024)) { const v = { key: cleanStr(m.key, 80), data: m.data }; r.av.set(id, v); bcast(r, { t: 'av', id, key: v.key, data: v.data }, true); }
         } else if (t === 'fog') {
             if (!m.cells || typeof m.cells !== 'object' || Array.isArray(m.cells)) return;
             const clean = {}; let n = 0;
@@ -338,22 +390,26 @@ function onText(ws, raw) {
             r.fog = { key: cleanStr(m.key, 80), cells: clean };
             bcast(r, { t: 'fog', key: r.fog.key, cells: clean }, true);
         } else if (t === 'state') {
-            r.state = { rev: Number(m.rev) || 0, tokens: Array.isArray(m.tokens) ? m.tokens.slice(0, 500) : [],
-                aoe: Array.isArray(m.aoe) ? m.aoe.slice(0, 100) : [],
-                grid: m.grid && typeof m.grid === 'object' ? m.grid : {},
+            const toks = Array.isArray(m.tokens) ? m.tokens.slice(0, 500) : [];
+            const aoeL = Array.isArray(m.aoe) ? m.aoe.slice(0, 100) : [];
+            if (jsonLen(toks) > 4 * 1024 * 1024 || jsonLen(aoeL) > 128 * 1024) return send(ws, { t: 'error', code: 'bad_state', msg: 'ข้อมูลกระดานใหญ่เกินกำหนด' });
+            r.state = { rev: Number(m.rev) || 0, tokens: toks,
+                aoe: aoeL,
+                grid: m.grid && typeof m.grid === 'object' && !Array.isArray(m.grid) && jsonLen(m.grid) <= 2048 ? m.grid : {},
                 w: Number(m.w) || 1600, h: Number(m.h) || 1100, mapKey: m.mapKey ? cleanStr(m.mapKey, 80) : null, blank: !!m.blank };
             const ids = new Set(r.state.tokens.map(x => x && x.id));
             r.av.forEach((_, id) => { if (!ids.has(id)) r.av.delete(id); });
-            saveRoom(r);
+            saveRoomSoon(r);
             bcast(r, Object.assign({ t: 'state' }, r.state), true);
         } else if (t === 'roll') {
-            if (!m.entry || typeof m.entry !== 'object') return;
+            if (!m.entry || typeof m.entry !== 'object' || jsonLen(m.entry) > 4096) return;
             r.rolls = r.rolls || [];
             r.rolls.push(m.entry);
             if (r.rolls.length > 200) r.rolls.shift();
             bcast(r, { t: 'roll', entry: m.entry, dice: Array.isArray(m.dice) ? m.dice.slice(0, 12) : null, label: cleanStr(m.label, 80), text: cleanStr(m.text, 80) }, true);
         } else if (t === 'tell') {
-            const c = r.clients.get(cleanId(m.pid)); if (c && m.msg) send(c, m.msg);
+            const c = r.clients.get(cleanId(m.pid));
+            if (c && m.msg && typeof m.msg === 'object' && m.msg.t === 'claimfail') send(c, { t: 'claimfail', text: cleanStr(m.msg.text, 120) });
         } else if (t === 'close') {
             closeRoom(r, 'closed');
         }
@@ -361,7 +417,7 @@ function onText(ws, raw) {
     }
 
     if (ws.role === 'player') {
-        const p = r.players[ws.pid]; if (!p || p.status !== 'approved') return;
+        const p = getP(r, ws.pid); if (!p || p.status !== 'approved') return;
         if (!rateOk(ws.ip, 1, 30)) return;
         if (t === 'claim') {
             const tid = cleanId(m.tokenId);
@@ -371,10 +427,11 @@ function onText(ws, raw) {
         } else if (t === 'move') {
             if (r.locked) return;
             const id = cleanId(m.id), x = Number(m.x), y = Number(m.y);
-            if (!id || r.owners[id] !== p.pid || !Number.isFinite(x) || !Number.isFinite(y)) return;
+            if (!id || ownerOf(r, id) !== p.pid || !Number.isFinite(x) || !Number.isFinite(y)) return;
             if (r.dm) send(r.dm, { t: 'move', pid: p.pid, id, x, y });
         } else if (t === 'aoe') {
-            if (r.dm) send(r.dm, { t: 'aoe', pid: p.pid, op: cleanStr(m.op, 12), tpl: m.tpl, id: cleanId(m.id) });
+            const tpl = (m.tpl && typeof m.tpl === 'object' && !Array.isArray(m.tpl) && jsonLen(m.tpl) <= 1024) ? m.tpl : null;
+            if (r.dm) send(r.dm, { t: 'aoe', pid: p.pid, op: cleanStr(m.op, 12), tpl, id: cleanId(m.id) });
         } else if (t === 'import') {
             if (!rateOk(ws.ip, 5, 30)) return;
             if (r.dm && m.char && typeof m.char === 'object' && !Array.isArray(m.char)) {
@@ -385,17 +442,22 @@ function onText(ws, raw) {
         } else if (t === 'av') {
             if (!rateOk(ws.ip, 5, 30)) return;
             const id = cleanId(m.id);
-            if (id && r.owners[id] === p.pid && imgOk(m.data, 256 * 1024)) {
+            if (id && ownerOf(r, id) === p.pid && imgOk(m.data, 256 * 1024)) {
                 if (r.dm) send(r.dm, { t: 'av', pid: p.pid, id, data: m.data });
             }
         } else if (t === 'edit') {
             const id = cleanId(m.id);
-            if (!id || r.owners[id] !== p.pid) return;
+            if (!id || ownerOf(r, id) !== p.pid) return;
+            if (!m.patch || typeof m.patch !== 'object' || Array.isArray(m.patch) || jsonLen(m.patch) > 64 * 1024) return;
             if (r.dm) send(r.dm, { t: 'edit', pid: p.pid, id, patch: m.patch });
         } else if (t === 'roll') {
-            if (r.dm && m.entry && typeof m.entry === 'object') send(r.dm, { t: 'roll', pid: p.pid, entry: m.entry, dice: Array.isArray(m.dice) ? m.dice.slice(0, 12) : null, label: cleanStr(m.label, 80), text: cleanStr(m.text, 80) });
+            if (r.dm && m.entry && typeof m.entry === 'object' && !Array.isArray(m.entry) && jsonLen(m.entry) <= 2048) send(r.dm, { t: 'roll', pid: p.pid, entry: m.entry, dice: Array.isArray(m.dice) ? m.dice.slice(0, 12) : null, label: cleanStr(m.label, 80), text: cleanStr(m.text, 80) });
         }
     }
 }
+
+process.on('uncaughtException', e => console.error('uncaught:', e && e.stack || e));
+process.on('unhandledRejection', e => console.error('unhandled:', e && e.stack || e));
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { flushAll(); } catch (e) { } process.exit(0); });
 
 server.listen(PORT, HOST, () => console.log(`D&D Battle Map server: http://${HOST}:${PORT} (data: ${DATA_DIR})`));

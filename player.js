@@ -30,6 +30,8 @@
     const bn = v => Math.floor(Math.max(0, (Number(v) || 0) - 5) / 3);
     const ck = (v, k) => Math.floor(v / CHK[k]) + (v < 6 ? -1 : 0);
     const sg = n => (n >= 0 ? '+' : '') + n;
+    // บังคับค่าที่จะใส่ใน HTML ให้เป็น "ตัวเลข" เสมอ (กัน XSS จากข้อมูลตัวละครที่ผู้เล่นคนอื่นนำเข้า)
+    const n0 = v => { v = Number(v); return Number.isFinite(v) ? v : 0; };
 
     function toast(msg) {
         const el = $('toast'); el.textContent = msg; el.classList.add('on');
@@ -209,7 +211,7 @@
             const o = owners[t.id], taken = o && o !== sess.pid, av = avMap.get(t.id);
             const who = taken ? (players.find(p => p.pid === o)?.name || 'มีเจ้าของแล้ว') : (o === sess.pid ? 'ตัวละครของคุณ' : 'ว่าง — กดเลือก');
             return `<div class="pick ${taken ? 'taken' : ''}" data-tid="${esc(t.id)}">
-                <div class="av" style="background:${esc(t.color || '#10b981')}">${av ? `<img src="${av.src}">` : esc(t.emoji || (t.name || '?')[0])}</div>
+                <div class="av" style="background:${esc(t.color || '#10b981')}">${av ? `<img src="${esc(av.src)}">` : esc(t.emoji || (t.name || '?')[0])}</div>
                 <div style="flex:1;min-width:0"><div style="font-weight:700;font-size:14px">${esc(t.name)}</div><div style="font-size:11px;color:#94a3b8">${esc(who)}</div></div>
             </div>`;
         }).join('');
@@ -248,7 +250,8 @@
                 break;
             case 'fog': fog = m.cells || {}; break;
             case 'state':
-                tokens = m.tokens || []; aoeList = m.aoe || []; grid = Object.assign(grid, m.grid || {});
+                tokens = Array.isArray(m.tokens) ? m.tokens : []; aoeList = Array.isArray(m.aoe) ? m.aoe : [];
+                if (m.grid && typeof m.grid === 'object') { const G = {}; ['size', 'offsetX', 'offsetY', 'opacity'].forEach(k => { if (Number.isFinite(Number(m.grid[k]))) G[k] = Number(m.grid[k]); }); if (typeof m.grid.visible === 'boolean') G.visible = m.grid.visible; if (typeof m.grid.color === 'string' && /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9., %]{3,40}\))$/.test(m.grid.color)) G.color = m.grid.color; grid = Object.assign(grid, G); }
                 mapW = m.w || 1600; mapH = m.h || 1100; blank = !!m.blank;
                 if (!m.mapKey) mapImg = null;
                 if (ghost && tokens.some(t => t.id === ghost.id && Math.hypot(t.x - ghost.x, t.y - ghost.y) < 4)) ghost = null;
@@ -412,7 +415,7 @@
             ${mine ? `<div class="row2" style="margin-bottom:6px">
                 <div><label style="font-size:10px;color:#94a3b8">ชื่อ</label><input class="inp" id="shName" value="${esc(t.name)}"></div>
                 <div><label style="font-size:10px;color:#94a3b8">คลาส / เผ่า</label><input class="inp" id="shCls" value="${esc(t.charClass || '')}"></div>
-            </div>` : `<div style="font-size:12px;color:#cbd5e1;margin-bottom:6px">${esc(t.charClass || '-')} · Lv.${t.level || 1}</div>`}
+            </div>` : `<div style="font-size:12px;color:#cbd5e1;margin-bottom:6px">${esc(t.charClass || '-')} · Lv.${n0(t.level) || 1}</div>`}
             <div class="row3" style="text-align:center;margin-bottom:8px">
                 <div style="background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px">
                     <div style="font-size:10px;color:#94a3b8">AC</div>
@@ -429,25 +432,25 @@
             </div>
             <div class="row2">
                 <div style="background:var(--bg);border:1px solid #881337;border-radius:10px;padding:6px">
-                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#fda4af;font-weight:700"><span>HP</span><span>${t.hp}/${t.maxHp}</span></div>
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#fda4af;font-weight:700"><span>HP</span><span>${n0(t.hp)}/${n0(t.maxHp)}</span></div>
                     ${mine ? `<div style="display:flex;gap:4px;margin-top:4px">
                         <button class="sbtn" data-hp="-1">−1</button>
-                        <input type="number" class="inp" id="shHp" value="${t.hp}" style="text-align:center;padding:2px">
+                        <input type="number" class="inp" id="shHp" value="${n0(t.hp)}" style="text-align:center;padding:2px">
                         <button class="sbtn" data-hp="1">+1</button>
                     </div>` : ''}
                 </div>
                 <div style="background:var(--bg);border:1px solid #0c4a6e;border-radius:10px;padding:6px">
-                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#7dd3fc;font-weight:700"><span>MP</span><span>${t.mp}/${t.maxMp}</span></div>
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#7dd3fc;font-weight:700"><span>MP</span><span>${n0(t.mp)}/${n0(t.maxMp)}</span></div>
                     ${mine ? `<div style="display:flex;gap:4px;margin-top:4px">
                         <button class="sbtn" data-mp="-1">−1</button>
-                        <input type="number" class="inp" id="shMp" value="${t.mp}" style="text-align:center;padding:2px">
+                        <input type="number" class="inp" id="shMp" value="${n0(t.mp)}" style="text-align:center;padding:2px">
                         <button class="sbtn" data-mp="1">+1</button>
                     </div>` : ''}
                 </div>
             </div>
             ${mine ? `<div style="display:flex;align-items:center;gap:6px;margin-top:8px">
-                <span style="font-size:11px;color:#94a3b8">Lv.</span><input type="number" class="inp" id="shLv" value="${t.level || 1}" min="1" max="30" style="width:52px;text-align:center">
-                <span style="font-size:11px;color:#94a3b8">💰 เงิน</span><input type="number" class="inp" id="shGold" value="${cx.gold || 0}" min="0" style="width:84px;text-align:center">
+                <span style="font-size:11px;color:#94a3b8">Lv.</span><input type="number" class="inp" id="shLv" value="${n0(t.level) || 1}" min="1" max="30" style="width:52px;text-align:center">
+                <span style="font-size:11px;color:#94a3b8">💰 เงิน</span><input type="number" class="inp" id="shGold" value="${n0(cx.gold)}" min="0" style="width:84px;text-align:center">
                 <input type="color" id="shColor" value="${esc(t.color || '#10b981')}" style="width:30px;height:28px;border:none;background:none;cursor:pointer" title="สีขอบหมุด">
                 <label class="sbtn em" style="cursor:pointer;margin-left:auto" title="อัปโหลดรูปโปรไฟล์หมุด">
                     🖼️ รูปหมุด<input type="file" id="shAvFile" accept="image/*" style="display:none">
@@ -483,7 +486,7 @@
                 const usable = mine && l !== 'buff' && d && !(l === 'bag' && q <= 0);
                 h += `<div class="itemRow">
                     <div style="min-width:0">
-                        <div style="font-weight:600;color:#fff">${esc(it.a || it.name || '?')} ${d ? `<span style="color:#fbbf24">${d[0]}d${d[1]}</span>` : ''} ${it.c ? `<span style="color:#38bdf8">${it.c} MP</span>` : ''} ${l === 'bag' ? `<span style="color:#6ee7b7">x${q}</span>` : ''}</div>
+                        <div style="font-weight:600;color:#fff">${esc(it.a || it.name || '?')} ${d ? `<span style="color:#fbbf24">${n0(d[0])}d${n0(d[1])}</span>` : ''} ${it.c ? `<span style="color:#38bdf8">${n0(it.c)} MP</span>` : ''} ${l === 'bag' ? `<span style="color:#6ee7b7">x${n0(q)}</span>` : ''}</div>
                         ${it.b ? `<div style="font-size:10px;color:#94a3b8">${esc(it.b)}</div>` : ''}
                     </div>
                     <div style="display:flex;gap:4px;shrink:0">
@@ -567,7 +570,7 @@
                 next[idx] = Object.assign({}, it, { q: Math.max(0, (Number(it.q ?? it.qty ?? 1) || 1) - 1) });
                 patch.cx = { bag: next };
             }
-            const d = [{ n: Number(it.d[0]), s: Number(it.d[1]) }];
+            const d = [{ n: Math.max(1, Math.min(20, Math.round(Number(it.d[0])) || 1)), s: SIDES.includes(Number(it.d[1])) ? Number(it.d[1]) : 20 }];
             if (it.u === 'hp' || it.u === 'mp') {
                 const rSum = Array.from({ length: d[0].n }, () => 1 + Math.floor(Math.random() * d[0].s)).reduce((a, x) => a + x, 0);
                 if (it.u === 'hp') patch.hp = Math.min(t.maxHp, (Number(t.hp) || 0) + rSum);
