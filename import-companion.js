@@ -12,6 +12,18 @@ function calculateDndAcFromStats(rawChar) {
     const wisMod = Math.floor((wis - 10) / 2);
 
     const cls = String(rawChar.class || rawChar.charClass || '').toLowerCase();
+    const R = window.mapddRules;
+    if (R) {   // ใช้สูตร AC ของกฎที่เลือกอยู่ (ตัวเลือกคลาส Barbarian/Monk ใช้เฉพาะพรีเซต D&D 5e)
+        const d = R.stat.def, g = k => Number(st[k] ?? st[k.toLowerCase()] ?? d);
+        const s = { STR: g('STR'), DEX: g('DEX'), CON: g('CON'), INT: g('INT'), WIS: g('WIS'), CHA: g('CHA') };
+        const lv = Math.max(1, Math.round(Number(rawChar.lv ?? rawChar.level ?? 1)) || 1);
+        let extra = 0;
+        if (R.activeId === 'dnd5e') {
+            if (cls.includes('barbarian') || cls.includes('คนเถื่อน')) extra = R.bonus(s.CON);
+            else if (cls.includes('monk') || cls.includes('นักพรต')) extra = R.bonus(s.WIS);
+        }
+        return Math.max(1, R.ac(s, lv, extra, 0));
+    }
     let ac = 10 + dexMod;
     if (cls.includes('barbarian') || cls.includes('คนเถื่อน')) {
         ac = 10 + dexMod + conMod;
@@ -135,7 +147,7 @@ function handleCharacterJsonImport(file) {
 
             renderAll();
             saveToLocalStorage();
-            showToast(`นำเข้าตัวละคร ${importedCount} ตัวเรียบร้อย (คำนวณ AC ตามกฎ D&D แล้ว)`);
+            showToast(`นำเข้าตัวละคร ${importedCount} ตัวเรียบร้อย (คำนวณ AC ตามกฎที่ใช้อยู่แล้ว)`);
         } catch (err) {
             showToast('ไม่สามารถอ่านไฟล์ตัวละคร JSON ได้');
         }

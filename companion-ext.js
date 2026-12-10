@@ -2,14 +2,14 @@
    สูตรทั้งหมดตรงกับแอป Companion (หา AC/DEF/ดาเมจ/โบนัสเช็ก/สเตตัสอัตโนมัติ) เพื่อให้ตัวเลขตรงกันทั้งสองแอป
    ข้อมูลเก็บที่ t.cx = { eq, ab, mg, bag, buff, gold, acMod, defMod, extra }  (รายการเป็นรูปแบบเดียวกับไฟล์ JSON ของแอปคู่หู)
      รายการ: { a:ชื่อ, b:คำอธิบาย, c:MP, d:[จำนวนลูกเต๋า,จำนวนหน้า], u:"" | "hp" | "mp" | "check", ck:"STR".."CHA", q:จำนวน(กระเป๋า) }
-   - AC  = max(1, 10 + ค่าเช็ก DEX + AC จากข้อความ(AC|DC) + acMod)
+   - AC  = ตามสูตรในพรีเซตกฎ (กฎเดิม: max(1, 10 + ค่าเช็ก DEX + AC จากข้อความ(AC|DC) + acMod))
    - DEF = max(0, DEF จากข้อความ(DEF|เกราะ) + DEF จากสเตตัส + defMod)
    - ข้อความโบนัสต้องมีเครื่องหมาย + หรือ - นำหน้าตัวเลข เช่น "AC +2" "ดาเมจ -1" "STR +2" (สแกนจากอุปกรณ์ ความสามารถ บัฟ)
    - ทอยเต๋าด้วยการส่งเหตุการณ์ 'mapdd:roll' ให้ dice-roller.js (ถ้าไม่มีไฟล์นั้นก็ทำงานต่อทันทีโดยไม่มีแอนิเมชัน) */
 (function () {
     'use strict';
     const KEYS = ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'];
-    const CHK = { STR: 4, DEX: 3, CON: 3, INT: 4, WIS: 3, CHA: 3 };
+    const RL = () => window.mapddRules;   // สูตรทั้งหมดมาจาก rules.js (พรีเซตกฎที่ DM เลือก)
     const LISTS = ['eq', 'ab', 'mg', 'bag', 'buff'];
     const SIDES = [4, 6, 8, 10, 12, 20];
     const LABEL = { eq: '🗡️ อุปกรณ์ / อาวุธ', ab: '✨ ความสามารถ', mg: '🔮 เวทมนตร์', bag: '🎒 กระเป๋า', buff: '🌀 บัฟ / ดีบัฟ' };
@@ -26,59 +26,14 @@
     const lastRoll = {};   // ผลทอยล่าสุดต่อหมุด (ไม่บันทึก)
 
     // ---------- สเตตัส (ค่าเริ่มต้น 5 เหมือน Companion) ----------
-    const statVal = (t, k) => { const v = t.hr && t.hr.st && t.hr.st[k]; const n = v == null ? 5 : Number(v); return Number.isFinite(n) ? n : 5; };
-    const bn = (t, k) => Math.floor(Math.max(0, statVal(t, k) - 5) / 3);
-    const ck = (t, k) => { const v = statVal(t, k); return Math.floor(v / CHK[k]) + (v < 6 ? -1 : 0); };
+    const statVal = (t, k) => { const v = t.hr && t.hr.st && t.hr.st[k]; const d = RL().stat.def; const n = v == null ? d : Number(v); return Number.isFinite(n) ? n : d; };
+    const stOf = t => (t.hr && t.hr.st) || {};
+    const lvOf = t => Math.max(1, Math.round(Number(t.level) || 1));
+    const bn = (t, k) => RL().bonus(statVal(t, k));
+    const ck = (t, k) => RL().check(k, statVal(t, k));
 
-        const AUTO_RULES={
-     STR:{
-      crit:{t:"กล้ามเนื้ออ่อนแรงเฉียบพลัน",d:"ถืออาวุธหนักไม่ได้ แม้แต่เปิดฝาขวดยายังต้องให้เพื่อนช่วย (ดาเมจกายภาพ -3, ทอย STR เสียเปรียบ)",dmg:-3},
-      weak:{t:"แรงน้อยแบกไม่ไหว",d:"แบกของหนักไม่ได้ เหนื่อยเวลาออกแรง (ดาเมจกายภาพ -1)",dmg:-1},
-      ab15:{t:"ทลายภูผา (Titan Grip)",d:"ถืออาวุธสองมือด้วยมือเดียวได้ + ดาเมจกายภาพ +3",dmg:3},
-      ab30:{t:"[Ultimate] ผ่าปฐพีทลายฟ้า",d:"(ใช้ได้ 1 ครั้งต่อการต่อสู้) ฟาดโจมตีรุนแรง 2 เท่า + ทำลายเกราะเป้าหมายทันที"}
-     },
-     DEX:{
-      crit:{t:"สะดุดยอดหญ้า",d:"เดินเฉยๆ ก็หกล้ม ทอย DEX ทีไรมีโอกาสทำอาวุธหลุดมือ (DEF -2, ล้มลุกคลุกคลาน)"},
-      weak:{t:"มือไม้เก้งก้าง",d:"หยิบจับของช้า แอบย่องมีเสียงดัง (ทอยซ่อนตัว/หลบหลีก -1)"},
-      ab15:{t:"พริบตาเดียว (Phantom Step)",d:"หลบหลีกการโจมตีอัตโนมัติ 1 ครั้งต่อการต่อสู้ + เริ่มเทิร์นก่อนเสมอ"},
-      ab30:{t:"[Ultimate] เงาไร้ตัวตน",d:"(ใช้ได้ 1 ครั้งต่อการต่อสู้) โจมตีต่อเนื่อง 2 ครั้งในเทิร์นนี้ + หลบหลีกอัตโนมัติจนจบเทิร์น"}
-     },
-     CON:{
-      crit:{t:"ภูมิแพ้ลมหายใจ",d:"โดนลมพัดก็เป็นหวัด กินอะไรก็ท้องเสีย (โดนดาเมจแรงขึ้น +2)"},
-      weak:{t:"ขี้โรคเหนื่อยง่าย",d:"วิ่งไกลหรืออดนอนไม่ได้ ต้องพักบ่อยกว่าเพื่อน (ฟื้น HP จากไอเทม -1)"},
-      ab15:{t:"กายาเหล็กไหล (Iron Body)",d:"ลดดาเมจที่ได้รับ 2 หน่วยทุกครั้ง + ต้านทานพิษสมบูรณ์"},
-      ab30:{t:"[Ultimate] ปาฏิหาริย์แห่งชีวิต",d:"(ใช้ได้ 1 ครั้งต่อการต่อสู้) เมื่อ HP เหลือ 0 จะฟื้นคืนชีพทันทีที่ HP 15 หน่วย"}
-     },
-     INT:{
-      crit:{t:"สมองไหล (Smooth Brain)",d:"ลืมแม้กระทั่งชื่อตัวเอง อ่านป้ายไม่ออก โดนหลอกง่ายสุดๆ (ร่ายเวทไม่ได้, ทอย INT -3)"},
-      weak:{t:"หัวช้าคิดนาน",d:"อ่านหนังสือหรือแก้ปริศนาช้า คิดเลขไม่ค่อยออก (ทอยวิเคราะห์ -1)"},
-      ab15:{t:"ปราชญ์รอบรู้ (Arcane Mind)",d:"ร่ายเวทลดใช้ MP ลง 2 หน่วย (ขั้นต่ำ 1 MP) + วิเคราะห์จุดอ่อนศัตรูทันที"},
-      ab30:{t:"[Ultimate] ปลดปล่อยขีดจำกัดเวท",d:"(ใช้ได้ 1 ครั้งต่อการต่อสู้) ร่ายเวท 1 ครั้งในเทิร์นนี้โดยไม่เสีย MP และความแรงเพิ่ม +2 ลูกเต๋า"}
-     },
-     WIS:{
-      crit:{t:"หลงทิศระดับตำนาน",d:"เดินตรงไปข้างหน้ายังโผล่หลังวง ศัตรูมายืนจ่อหน้ายังไม่รู้ตัว (มองไม่เห็นกับดักเลย)"},
-      weak:{t:"เหม่อลอยไม่ทันคน",d:"ไม่ค่อยสังเกตสิ่งรอบตัว มักถูกเซอร์ไพรส์ก่อนเสมอ (ทอยสังเกต -1)"},
-      ab15:{t:"เนตรหยั่งรู้ (True Sight)",d:"มองเห็นกับดักและสิ่งล่องหน + ไม่มีวันโดนลอบโจมตี"},
-      ab30:{t:"[Ultimate] เนตรเทพหยั่งรู้ฟ้าดิน",d:"(ใช้ได้ 1 ครั้งต่อการต่อสู้) อ่านการเคลื่อนไหวศัตรูขาดลอย ทำให้เพื่อนทั้งปาร์ตี้หลบหลีกได้ 100% ในเทิร์นนี้"}
-     },
-     CHA:{
-      crit:{t:"หน้าตาเหมือนคนร้าย",d:"แค่ยิ้มชาวบ้านก็แจ้งทหารจับ คุยกับใครก็มีเรื่องทะเลาะ (เจรจาล้มเหลวอัตโนมัติ)"},
-      weak:{t:"พูดไม่เข้าหูคน",d:"พูดตรงเกินไปหรือขี้อาย ทำให้ต่อรองราคาหรือขอความช่วยเหลือยาก (ทอยเจรจา -1)"},
-      ab15:{t:"ราชันย์ผู้บัญชา (Sovereign Aura)",d:"เจรจาสำเร็จง่ายขึ้นมาก + ปลุกใจเพื่อนทั้งปาร์ตี้ให้ตีแรงขึ้น"},
-      ab30:{t:"[Ultimate] วาจาประกาศิต",d:"(ใช้ได้ 1 ครั้งต่อการต่อสู้) สั่งศัตรูระดับลูกน้องให้ยอมจำนนหรือแปรพักตร์ 1 เทิร์น + ฟื้นกำลังใจเพื่อนทั้งทีม"}
-     }
-    };
-    function getAutoTraits(t) {
-        const ab = [], buff = [];
-        KEYS.forEach(k => {
-            const v = statVal(t, k), r = AUTO_RULES[k];
-            if (v <= 0) buff.push({ k, lv: 'crit', ...r.crit });
-            else if (v < 5) buff.push({ k, lv: 'weak', ...r.weak });
-            if (v >= 15) ab.push({ k, lv: 'ab15', ...r.ab15 });
-            if (v >= 30) ab.push({ k, lv: 'ab30', ...r.ab30 });
-        });
-        return { ab, buff };
-    }
+    // ความสามารถ/ดีบัฟอัตโนมัติ: เงื่อนไขและข้อความมาจากพรีเซตกฎ (แก้ได้ที่ ⚙️ กฎและสูตรคำนวณ)
+    function getAutoTraits(t) { return RL().traits(stOf(t), lvOf(t)); }
 
     // ---------- สแกนโบนัสจากข้อความ (ตรงกับ Companion) ----------
     function scanTagParts(cx, pattern) {
@@ -104,24 +59,19 @@
         return { total: base + tagSum, base, tagSum, tagParts };
     }
     function physDmgBonus(t, cx) {
-        const stPart = bn(t, 'STR') + bn(t, 'DEX'), str = statVal(t, 'STR');
-        let autoPart = 0;
-        if (str <= 0) autoPart = -3; else if (str < 5) autoPart = -1;
-        if (str >= 15) autoPart += 3;
+        const ph = RL().phys(stOf(t), lvOf(t)), stPart = ph.stPart, autoPart = ph.autoPart;
         const tagParts = scanTagParts(cx, 'DMG|ดาเมจ|โจมตี'), tagSum = sumParts(tagParts);
         return { total: stPart + autoPart + tagSum, stPart, autoPart, tagSum, tagParts };
     }
     function rawCombat(t, cx, acMod, defMod) {
         const dexCk = ck(t, 'DEX');
         const acParts = scanTagParts(cx, 'AC|DC'), gearAc = sumParts(acParts);
-        const ac = Math.max(1, 10 + dexCk + gearAc + acMod);
+        const st = stOf(t), lv = lvOf(t);
+        const ac = RL().ac(st, lv, gearAc, acMod), acBase = RL().acRaw(st, lv, 0, 0);
         const defParts = scanTagParts(cx, 'DEF|เกราะ'), gearDef = sumParts(defParts);
-        let autoDef = 0;
-        if (statVal(t, 'CON') >= 15) autoDef += 2;
-        if (statVal(t, 'DEX') <= 0) autoDef -= 2;
-        const def = Math.max(0, gearDef + autoDef + defMod);
+        const dp = RL().defParts(st, lv, gearDef, defMod), autoDef = dp.auto, def = dp.def;
         const pd = physDmgBonus(t, cx);
-        return { ac, dexCk, gearAc, acParts, acMod, def, gearDef, defParts, autoDef, defMod, physDmg: pd.total, pd };
+        return { ac, acBase, dexCk, gearAc, acParts, acMod, def, gearDef, defParts, autoDef, defMod, physDmg: pd.total, pd };
     }
 
     // ---------- ข้อมูลเสริมของหมุด ----------
@@ -149,7 +99,7 @@
         // acMod/defMod: undefined = ข้อมูลเก่า (คงค่า AC เดิมไว้) · null = มาจากไฟล์ที่มีแต่ ac/def รวม (ย้อนคำนวณแบบ Companion)
         if (c.acMod === undefined) {
             const base = t.baseAc != null ? Number(t.baseAc) : (Number(t.ac) || 12);
-            c.acMod = toMod(base - 10 - ck(t, 'DEX'));
+            c.acMod = toMod(base - RL().acRaw(stOf(t), lvOf(t), 0, 0));
         } else if (c.acMod === null) {
             const f = Number(c._acFile);
             c.acMod = Number.isFinite(f) ? toMod(f - rawCombat(t, c, 0, 0).ac) : 0;
@@ -212,7 +162,7 @@
         const mpNote = () => (cost > 0 ? ` · หัก MP ${cost} (เหลือ ${t.mp})` : '');
         let commit, short;
         if (u === 'hp' || u === 'mp') {
-            const penalty = (u === 'hp' && statVal(t, 'CON') > 0 && statVal(t, 'CON') < 5) ? -1 : 0;   // ขี้โรค: ฟื้น HP จากไอเทม −1
+            const penalty = u === 'hp' ? RL().healPenalty(stOf(t), lvOf(t)) : 0;   // ปรับค่าฟื้น HP ตามกฎ (กฎเดิม: CON 1-4 = −1 "ขี้โรค")
             const heal = Math.max(0, r.sum + penalty);
             short = `ฟื้น ${u.toUpperCase()} +${heal}`;
             commit = () => {
@@ -238,10 +188,10 @@
     window.mapddCxRollCheck = function (id, k) {
         const t = tokById(id); if (!t || !KEYS.includes(k)) return;
         if (rolling) return showToast('กำลังทอยอยู่ รอสักครู่ (แตะที่ใดก็ได้เพื่อข้ามแอนิเมชัน)');
-        const cd = checkDetail(t, k, ensureCx(t)), r = roll({ n: 1, s: 20 }), d = r.rolls[0], total = d + cd.total;
-        playDice([{ s: 20, r: d }], `${t.name} · เช็ก ${k}`, `เช็ก ${k} ${total}`, () => {
-            const text = `${t.name} ทอยเช็ก ${k}: d20 (${d}) ${sg(cd.total)}${cd.tagSum ? ` (ฐาน ${sg(cd.base)} บัฟ ${sg(cd.tagSum)})` : ''} = ${total}${d === 20 ? ' 🎯 20 เต็ม!' : d === 1 ? ' 💥 1' : ''}`;
-            logRoll(t, `เช็ก ${k}`, 'check', [{ s: 20, r: d }], cd.total, total);
+        const sides = RL().checkSides, cd = checkDetail(t, k, ensureCx(t)), r = roll({ n: 1, s: sides }), d = r.rolls[0], total = d + cd.total;
+        playDice([{ s: sides, r: d }], `${t.name} · เช็ก ${k}`, `เช็ก ${k} ${total}`, () => {
+            const text = `${t.name} ทอยเช็ก ${k}: d${sides} (${d}) ${sg(cd.total)}${cd.tagSum ? ` (ฐาน ${sg(cd.base)} บัฟ ${sg(cd.tagSum)})` : ''} = ${total}${d === sides ? ' 🎯 เต็ม!' : d === 1 ? ' 💥 1' : ''}`;
+            logRoll(t, `เช็ก ${k}`, 'check', [{ s: sides, r: d }], cd.total, total);
             lastRoll[t.id] = text; showToast(text); renderInspector();
         });
     };
@@ -294,7 +244,7 @@
     };
 
     // ---------- การ์ดในแผงหมุด ----------
-    const esc = s => escapeHtml(s);
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"'`]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[ch]));   // escape ครบ ใช้ได้ทั้งในข้อความและ attribute
     const inp = 'bg-vtt-bg border border-vtt-border rounded-lg px-1.5 py-1 text-[11px] text-white text-center';
     function row(t, list, it, idx) {
         const p = parseD(it.d), b = [];
@@ -319,17 +269,17 @@
         const trHtml = [...tr.ab.map(x => ({ x, bad: false })), ...tr.buff.map(x => ({ x, bad: true }))]
             .map(({ x, bad }) => `<div class="text-[11px] ${bad ? 'text-rose-300' : 'text-emerald-300'}"><b>${esc(x.k)} ${statVal(t, x.k)}</b> ${esc(x.t)}<div class="text-[10px] text-slate-400">${esc(x.d)}</div></div>`).join('');
         const opts = a => a.map(v => `<option value="${v}">${v}</option>`).join('');
-        const mod = (key, v) => `<input type="number" min="-20" max="50" value="${v}" onchange="mapddCxSet('${t.id}','${key}',this.value)" class="w-9 bg-transparent text-center text-slate-300 border-b border-vtt-border focus:outline-none">`;
+        const mod = (key, v) => `<input type="number" min="-20" max="50" value="${Number(v) || 0}" onchange="mapddCxSet('${t.id}','${key}',this.value)" class="w-9 bg-transparent text-center text-slate-300 border-b border-vtt-border focus:outline-none">`;
         const diceBtn = window.mapddDice ? `<button onclick="mapddCxToggleDice()" class="text-[10px] px-1.5 py-0.5 rounded bg-vtt-bg border border-vtt-border ${window.mapddDice.enabled ? 'text-emerald-300' : 'text-slate-500'}" title="เปิด/ปิดแอนิเมชันลูกเต๋า">🎲 เอฟเฟกต์ ${window.mapddDice.enabled ? 'เปิด' : 'ปิด'}</button>` : '';
         return `
         <div class="bg-vtt-card border border-vtt-border rounded-2xl p-3 space-y-2">
             <div class="flex items-center justify-between"><h3 class="text-xs font-bold text-amber-400">⚔️ ค่าต่อสู้ / อุปกรณ์ / สกิล</h3>${diceBtn}</div>
             <div class="grid grid-cols-3 gap-1.5 text-center">
-                <div class="bg-vtt-bg border border-vtt-border rounded-xl p-1.5"><div class="text-[10px] text-slate-400">AC</div><div class="text-sm font-bold text-amber-400">${c.ac}</div><div class="text-[9px] text-slate-500">10 ${sg(c.dexCk)} DEX ${sg(c.gearAc)} ของ · ปรับ ${mod('acMod', c.acMod)}</div></div>
+                <div class="bg-vtt-bg border border-vtt-border rounded-xl p-1.5"><div class="text-[10px] text-slate-400">AC</div><div class="text-sm font-bold text-amber-400">${c.ac}</div><div class="text-[9px] text-slate-500">ฐาน ${c.acBase} (DEX ${sg(c.dexCk)}) ${sg(c.gearAc)} ของ · ปรับ ${mod('acMod', c.acMod)}</div></div>
                 <div class="bg-vtt-bg border border-vtt-border rounded-xl p-1.5"><div class="text-[10px] text-slate-400">DEF</div><div class="text-sm font-bold text-sky-300">${c.def}</div><div class="text-[9px] text-slate-500">ของ ${sg(c.gearDef)} · สเตตัส ${sg(c.autoDef)} · ปรับ ${mod('defMod', c.defMod)}</div></div>
                 <div class="bg-vtt-bg border border-vtt-border rounded-xl p-1.5"><div class="text-[10px] text-slate-400">ดาเมจกายภาพ</div><div class="text-sm font-bold text-rose-300">${sg(c.physDmg)}</div><div class="text-[9px] text-slate-500">เวท ${sg(c.pd.tagSum)}</div></div>
             </div>
-            <div class="flex items-center gap-1.5 text-[11px] text-slate-300"><span>💰 เงิน</span><input type="number" min="0" value="${cx.gold}" onchange="mapddCxSet('${t.id}','gold',this.value)" class="w-24 ${inp}"></div>
+            <div class="flex items-center gap-1.5 text-[11px] text-slate-300"><span>💰 เงิน</span><input type="number" min="0" value="${Number(cx.gold) || 0}" onchange="mapddCxSet('${t.id}','gold',this.value)" class="w-24 ${inp}"></div>
             <div class="flex items-center gap-1 flex-wrap text-[11px] text-slate-300">
                 <span>รับดาเมจ</span><input id="cxDmgIn" type="number" min="0" placeholder="0" class="w-14 ${inp}">
                 <label class="flex items-center gap-1 cursor-pointer"><input type="checkbox" ${useDef ? 'checked' : ''} onchange="mapddCxUseDef(this.checked)" class="accent-amber-500">หัก DEF</label>

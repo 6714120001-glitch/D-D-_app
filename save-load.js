@@ -9,7 +9,8 @@ function saveSceneJSON() {
         spawn: state.spawn || {},
         walls: state.walls || [],
         tokens: state.tokens,
-        mapImageSrc: state.mapImageSrc
+        mapImageSrc: state.mapImageSrc,
+        rules: window.mapddRules ? window.mapddRules.exportActive() : undefined
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -43,6 +44,7 @@ document.getElementById('sceneLoadInput').addEventListener('change', (e) => {
                     }
                 });
             }
+            offerSceneRules(data.rules);
             syncGridUIInputs();
             if (data.mapImageSrc) {
                 applyMapImage(data.mapImageSrc);
@@ -58,6 +60,21 @@ document.getElementById('sceneLoadInput').addEventListener('change', (e) => {
     };
     reader.readAsText(file);
 });
+
+// ฉากที่บันทึกพร้อมกฎ: ตรวจสูตรก่อน แล้วถามผู้ใช้ว่าจะใช้กฎของฉากนี้ไหม (ไม่เปลี่ยนกฎเองเงียบ ๆ)
+function offerSceneRules(raw) {
+    const R = window.mapddRules;
+    if (!R || !raw || typeof raw !== 'object') return;
+    const v = R.validate(raw);
+    if (!v.ok) { showToast('กฎที่บันทึกในไฟล์ฉากมีสูตรผิด จึงไม่ถูกนำมาใช้'); return; }
+    const cur = R.exportActive();
+    const same = JSON.stringify(Object.assign({}, v.preset, { id: '', name: '' })) === JSON.stringify(Object.assign({}, cur, { id: '', name: '' }));
+    if (same) return;
+    if (!confirm('ไฟล์ฉากนี้บันทึกกฎ "' + v.preset.name + '" ไว้ (ต่างจากกฎที่ใช้อยู่: ' + R.activeName + ')\nใช้กฎของฉากนี้เลยไหม?')) return;
+    v.preset.id = 'u-' + Date.now().toString(36);
+    const id = R.saveCustom(v.preset);
+    if (id && R.select(id)) showToast('เปลี่ยนไปใช้กฎ "' + v.preset.name + '" แล้ว (กด "คำนวณใหม่ทั้งกระดาน" ในหน้ากฎถ้าต้องการปรับ HP/MP)');
+}
 
 function syncGridUIInputs() {
     document.getElementById('gridVisibleCheck').checked = state.grid.visible;

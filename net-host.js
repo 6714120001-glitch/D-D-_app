@@ -149,7 +149,12 @@
             return cv.toDataURL('image/jpeg', 0.82);
         } catch (e) { return null; }
     }
-    function fullSync() { sent = { fog: null, map: undefined, av: {} }; syncNow(); }
+    function sendRules() {   // ส่งกฎที่ใช้อยู่ให้เซิร์ฟเวอร์ แล้วเซิร์ฟเวอร์ส่งต่อผู้เล่นทุกคน (และคนที่เข้าห้องทีหลัง)
+        if (!(S.active && room) || !window.mapddRules) return;
+        send({ t: 'rules', rules: window.mapddRules.exportActive() });
+    }
+    window.addEventListener('mapdd:rules', () => sendRules());
+    function fullSync() { sent = { fog: null, map: undefined, av: {} }; sendRules(); syncNow(); }
     function schedule() { if (!(S.active && room)) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 120); }
     function syncNow() {
         if (!(ws && ws.readyState === 1 && S.active && room)) return;
@@ -240,20 +245,20 @@
         if (state.tokens.length >= MAX_TOKENS) return toast('หมุดบนกระดานเต็มแล้ว นำเข้าเพิ่มไม่ได้');
         importAt[m.pid] = Date.now();
         const st = ch.st || ch.stats || {};
-        const g = k => { const v = Number(st[k] ?? st[k.toLowerCase()] ?? 5); return Number.isFinite(v) ? Math.max(-10, Math.min(99, Math.round(v))) : 5; };
-        const bn = v => Math.floor(Math.max(0, (Number(v) || 0) - 5) / 3);
-        const CHECK_N = { STR: 4, DEX: 3, CON: 3, INT: 4, WIS: 3, CHA: 3 };
-        const lv = Math.max(1, Math.min(30, Math.round(Number(ch.lv ?? ch.level ?? 1)) || 1));
+        const RL = window.mapddRules, RS = RL.stat;
+        const g = k => { const v = Number(st[k] ?? st[k.toLowerCase()] ?? RS.def); return Number.isFinite(v) ? Math.max(RS.min, Math.min(RS.max, Math.round(v))) : RS.def; };
+        const stObj = {}; RL.KEYS.forEach(k => { stObj[k] = g(k); });
+        const lv = Math.max(1, Math.min(RL.levelMax, Math.round(Number(ch.lv ?? ch.level ?? 1)) || 1));
         const hpA = Array.isArray(ch.hp) ? ch.hp : [ch.hp, ch.hp];
         const mpA = Array.isArray(ch.mp) ? ch.mp : [ch.mp, ch.mp];
         const baseHp = Math.max(1, Number(hpA[1]) || 10);
         const baseMp = Math.max(0, Number(mpA[1]) || 0);
-        const maxHp = Math.max(1, baseHp + 10 * (lv - 1) + 2 * bn(g('CON')));
-        const maxMp = Math.max(0, baseMp + 10 * (lv - 1) + 10 * bn(g('INT')));
+        const maxHp = RL.hpMax(baseHp, lv, stObj);
+        const maxMp = RL.mpMax(baseMp, lv, stObj);
         const hp = Math.min(maxHp, hpA[0] == null ? maxHp : Math.max(0, Number(hpA[0]) || 0));
         const mp = Math.min(maxMp, mpA[0] == null ? maxMp : Math.max(0, Number(mpA[0]) || 0));
-        const checks = {}; Object.keys(CHECK_N).forEach(k => { checks[k] = Math.floor(g(k) / CHECK_N[k]) - (g(k) < 6 ? 1 : 0); });
-        const ac = Number(ch.ac) > 0 ? Number(ch.ac) : 10 + checks.DEX;
+        const checks = {}; RL.KEYS.forEach(k => { checks[k] = RL.check(k, g(k)); });
+        const ac = Number(ch.ac) > 0 ? Number(ch.ac) : RL.ac(stObj, lv, 0, 0);
         const lst = cleanList;
         const cx = {
             eq: lst(ch.eq), ab: lst(ch.ab), mg: lst(ch.mg), bag: lst(ch.bag), buff: lst(ch.buff),
@@ -274,7 +279,7 @@
             baseAc: ac, ac, hp, maxHp, mp, maxMp, size: 1, color: safeColor(ch.color, '#10b981'),
             emoji: avatar ? '' : '⚔️', avatar, x: pos.x, y: pos.y,
             conditions: [], skills: [], inventory: [], cx,
-            hr: { st: { STR: g('STR'), DEX: g('DEX'), CON: g('CON'), INT: g('INT'), WIS: g('WIS'), CHA: g('CHA') }, dmg: bn(g('STR')) + bn(g('DEX')), checks, baseHp, baseMp }
+            hr: { st: stObj, dmg: RL.phys(stObj, lv).stPart, checks, baseHp, baseMp }
         });
         if (avatar) {
             const im = new Image();
@@ -315,16 +320,17 @@
         const p = m.patch;
         if (p.name != null) t.name = txt(p.name, 40) || t.name;
         if (p.charClass != null) t.charClass = txt(p.charClass, 40);
-        if (p.level != null) { t.level = Math.max(1, Math.min(30, Math.round(Number(p.level)) || 1)); if (window.mapddRecalcStats) window.mapddRecalcStats(t, true); }
+        if (p.level != null) { t.level = Math.max(1, Math.min(window.mapddRules.levelMax, Math.round(Number(p.level)) || 1)); if (window.mapddRecalcStats) window.mapddRecalcStats(t, true); }
         if (p.hp != null) t.hp = Math.max(0, Math.min(t.maxHp, Math.round(Number(p.hp)) || 0));
         if (p.mp != null) t.mp = Math.max(0, Math.min(t.maxMp, Math.round(Number(p.mp)) || 0));
         if (p.color != null) t.color = safeColor(p.color, t.color);
         if (p.emoji != null) t.emoji = txt(p.emoji, 8);
         if (Array.isArray(p.conditions)) t.conditions = p.conditions.map(x => txt(x, 24)).filter(Boolean).slice(0, 12);
         if (p.st && typeof p.st === 'object') {
-            if (!t.hr) t.hr = { st: { STR: 5, DEX: 5, CON: 5, INT: 5, WIS: 5, CHA: 5 }, dmg: 0, checks: {}, baseHp: t.maxHp, baseMp: t.maxMp };
+            const RS = window.mapddRules.stat;
+            if (!t.hr) { const d = {}; window.mapddRules.KEYS.forEach(k => { d[k] = RS.def; }); t.hr = { st: d, dmg: 0, checks: {}, baseHp: t.maxHp, baseMp: t.maxMp }; }
             ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'].forEach(k => {
-                if (p.st[k] != null) t.hr.st[k] = Math.max(-10, Math.min(99, Math.round(Number(p.st[k]) || 0)));
+                if (p.st[k] != null) t.hr.st[k] = Math.max(RS.min, Math.min(RS.max, Math.round(Number(p.st[k]) || 0)));
             });
             if (window.mapddRecalcStats) window.mapddRecalcStats(t, true);
         }

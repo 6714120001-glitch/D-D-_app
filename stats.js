@@ -2,14 +2,14 @@
 (function () {
     'use strict';
     const KEYS = ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'];
-    const CHECK_N = { STR: 4, DEX: 3, CON: 3, INT: 4, WIS: 3, CHA: 3 };
-    const bn = v => Math.floor(Math.max(0, (Number(v) || 0) - 5) / 3);
-    const ck = (k, v) => Math.floor(v / CHECK_N[k]) - (v < 6 ? 1 : 0);
+    const RL = () => window.mapddRules;   // สูตรทั้งหมดมาจาก rules.js (พรีเซตกฎที่ DM เลือก)
+    const ck = (k, v) => RL().check(k, v);
 
     function ensureHr(t) {
         if (!t.hr) {
-            const st = { STR: 5, DEX: 5, CON: 5, INT: 5, WIS: 5, CHA: 5 };
-            const checks = {}; KEYS.forEach(k => checks[k] = ck(k, 5));
+            const d = RL().stat.def, st = {};
+            KEYS.forEach(k => { st[k] = d; });
+            const checks = {}; KEYS.forEach(k => checks[k] = ck(k, d));
             t.hr = { st, dmg: 0, checks, baseHp: t.maxHp || 10, baseMp: t.maxMp || 0 };
         }
         return t.hr;
@@ -21,9 +21,9 @@
         const oldMaxMp = Number(t.maxMp) || 0;
         const lv = Math.max(1, Number(t.level) || 1);
         KEYS.forEach(k => hr.checks[k] = ck(k, Number(hr.st[k]) || 0));
-        hr.dmg = bn(hr.st.STR) + bn(hr.st.DEX);
-        t.maxHp = Math.max(1, (Number(hr.baseHp) || 0) + 10 * (lv - 1) + 2 * bn(hr.st.CON));
-        t.maxMp = Math.max(0, (Number(hr.baseMp) || 0) + 10 * (lv - 1) + 10 * bn(hr.st.INT));
+        hr.dmg = RL().phys(hr.st, lv).stPart;
+        t.maxHp = RL().hpMax(hr.baseHp, lv, hr.st);
+        t.maxMp = RL().mpMax(hr.baseMp, lv, hr.st);
         if (adjustCur) {
             const dHp = t.maxHp - oldMaxHp;
             const dMp = t.maxMp - oldMaxMp;
@@ -42,7 +42,7 @@
         const t = state.tokens.find(x => x.id === id);
         if (!t) return;
         const hr = ensureHr(t);
-        hr.st[key] = Math.max(-10, Math.min(99, Math.round(Number(val) || 0)));
+        hr.st[key] = Math.max(RL().stat.min, Math.min(RL().stat.max, Math.round(Number(val) || 0)));
         recalc(t, true);
         renderAll(); saveToLocalStorage();
     };
@@ -53,8 +53,8 @@
         const t = state.tokens.find(x => x.id === id);
         if (!t || !t.hr) return;
         if (field === 'level') { recalc(t, true); renderAll(); saveToLocalStorage(); }
-        if (field === 'maxHp') t.hr.baseHp = Math.max(0, t.maxHp - 10 * ((t.level || 1) - 1) - 2 * bn(t.hr.st.CON));
-        if (field === 'maxMp') t.hr.baseMp = Math.max(0, t.maxMp - 10 * ((t.level || 1) - 1) - 10 * bn(t.hr.st.INT));
+        if (field === 'maxHp') t.hr.baseHp = Math.max(0, t.maxHp - RL().hpExtra(t.level || 1, t.hr.st));
+        if (field === 'maxMp') t.hr.baseMp = Math.max(0, t.maxMp - RL().mpExtra(t.level || 1, t.hr.st));
     };
 
     const origInspector = window.renderInspector;
@@ -70,7 +70,7 @@
             return `
             <div class="bg-vtt-bg border border-vtt-border rounded-xl p-1.5 text-center">
                 <div class="text-[10px] font-bold text-slate-400">${k}</div>
-                <input type="number" min="-10" max="99" value="${hr.st[k]}" onchange="mapddSetStat('${t.id}','${k}',this.value)" class="w-full bg-transparent text-center text-sm font-bold text-white focus:outline-none">
+                <input type="number" min="${RL().stat.min}" max="${RL().stat.max}" value="${Number(hr.st[k]) || 0}" onchange="mapddSetStat('${t.id}','${k}',this.value)" class="w-full bg-transparent text-center text-sm font-bold text-white focus:outline-none">
                 <button onclick="mapddCxRollCheck ? mapddCxRollCheck('${t.id}','${k}') : showToast('${t.name} ทอยเช็ก ${k}: 1d20 (${1 + Math.floor(Math.random() * 20)}) ${sg(c)}')" class="w-full mt-0.5 py-0.5 rounded bg-vtt-card hover:bg-amber-500/20 text-[10px] text-amber-300 font-semibold" title="คลิกเพื่อทอยเช็ก ${k}">เช็ก ${sg(c)} 🎲</button>
             </div>`;
         }).join('');
@@ -78,11 +78,11 @@
         const html = `
         <div class="bg-vtt-card border border-vtt-border rounded-2xl p-3 space-y-2">
             <div class="flex items-center justify-between">
-                <h4 class="text-xs font-bold text-amber-400">ค่าสเตตัส (กติกาในบ้าน)</h4>
+                <h4 class="text-xs font-bold text-amber-400">ค่าสเตตัส (กฎ: ${escapeHtml(RL().activeName)})</h4>
                 <span class="text-[11px] font-semibold text-rose-300">ดาเมจ ${sg(dmg)}</span>
             </div>
             <div class="grid grid-cols-3 gap-1.5">${cells}</div>
-            <p class="text-[10px] text-slate-500">HP/MP สูงสุดคำนวณจากฐาน + เลเวล + CON/INT อัตโนมัติ (ปรับ HP/MP ปัจจุบันตามส่วนต่างให้ทันที)</p>
+            <p class="text-[10px] text-slate-500">HP/MP สูงสุดคำนวณตามกฎที่ใช้อยู่ (แก้ได้ที่ ตั้งค่า DM → ⚙️ กฎและสูตรคำนวณ) · ปรับ HP/MP ปัจจุบันตามส่วนต่างให้ทันที</p>
         </div>`;
         document.getElementById('inspectorContent').insertAdjacentHTML('beforeend', html);
     };

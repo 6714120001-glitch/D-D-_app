@@ -85,7 +85,8 @@
     ];
     const dmDefs = [
         { part: 'เงารอบหมุดอัตโนมัติ', label: 'เปิดเงารอบหมุดอัตโนมัติเมื่อเลื่อน', kind: 'on', keep: true },
-        { label: 'เปิดเงารอบหมุดทุกตัวตอนนี้', run: () => { if (window.mapddRevealAllNow) window.mapddRevealAllNow(); } }
+        { label: 'เปิดเงารอบหมุดทุกตัวตอนนี้', run: () => { if (window.mapddRevealAllNow) window.mapddRevealAllNow(); } },
+        { label: '⚙️ กฎและสูตรคำนวณ (พรีเซต)', run: () => { if (window.mapddRulesOpen) window.mapddRulesOpen(); } }
     ];
     safe('menus', () => {
         $('uiViewBtn').onclick = () => toggleMenu('uiMenuView', 'uiViewBtn', 'right', () => fillMenu('uiMenuView', viewDefs));

@@ -23,12 +23,10 @@
     let ruler = null, rolls = [], rollOpen = false, sheetOpen = false;
 
     const KEYS = ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'];
-    const CHK = { STR: 4, DEX: 3, CON: 3, INT: 4, WIS: 3, CHA: 3 };
     const LISTS = ['eq', 'ab', 'mg', 'bag', 'buff'];
     const LABEL = { eq: '🗡️ อุปกรณ์ / อาวุธ', ab: '✨ ความสามารถ', mg: '🔮 เวทมนตร์', bag: '🎒 กระเป๋า', buff: '🌀 บัฟ / ดีบัฟ' };
     const SIDES = [4, 6, 8, 10, 12, 20];
-    const bn = v => Math.floor(Math.max(0, (Number(v) || 0) - 5) / 3);
-    const ck = (v, k) => Math.floor(v / CHK[k]) + (v < 6 ? -1 : 0);
+    const RL = () => window.mapddRules;   // สูตรทั้งหมดมาจาก rules.js (กฎที่ DM เลือกส่งมาให้ทั้งห้อง)
     const sg = n => (n >= 0 ? '+' : '') + n;
     // บังคับค่าที่จะใส่ใน HTML ให้เป็น "ตัวเลข" เสมอ (กัน XSS จากข้อมูลตัวละครที่ผู้เล่นคนอื่นนำเข้า)
     const n0 = v => { v = Number(v); return Number.isFinite(v) ? v : 0; };
@@ -238,6 +236,9 @@
             case 'roster': players = m.players || []; updateHdr(); break;
             case 'room': room = m.room; updateHdr(); break;
             case 'dm': if (room) room.dmOnline = !!m.online; updateHdr(); break;
+            case 'rules':   // กฎที่ DM เลือก (ตรวจ/ทำความสะอาดอีกชั้นใน rules.js ก่อนใช้)
+                if (m.rules && RL().setRemote(m.rules)) { if (sheetOpen) renderSheet(); }
+                break;
             case 'owners': owners = m.owners || {}; updateHdr(); if (!myTok() && !pickOpen) openPicker(false); break;
             case 'claimfail': toast(m.text || 'เลือกตัวละครไม่ได้'); openPicker(true); break;
             case 'map':
@@ -271,7 +272,10 @@
                     updateHdr(); if (rollOpen) renderRolls();
                 }
                 if (Array.isArray(m.dice) && m.dice.length) {
-                    window.dispatchEvent(new CustomEvent('mapdd:roll', { detail: { dice: m.dice, label: m.label || '', text: m.text || '' } }));
+                    const sig = m.entry ? rollSig(m.dice, m.entry.total) : null;
+                    const k = sig ? recentLocalRolls.findIndex(x => x.sig === sig && Date.now() - x.t < 15000) : -1;
+                    if (k >= 0) recentLocalRolls.splice(k, 1);   // ผลทอยของเราเอง เล่นไปแล้ว ข้ามรอบสอง
+                    else window.dispatchEvent(new CustomEvent('mapdd:roll', { detail: { dice: m.dice, label: m.label || '', text: m.text || '' } }));
                 }
                 break;
             case 'kicked':
@@ -321,7 +325,7 @@
 
     // ---------- สูตรคำนวณค่าต่อสู้ฝั่งผู้เล่น (ตรงกับ DM) ----------
     function calcCombat(t) {
-        const st = (t.hr && t.hr.st) || { STR: 5, DEX: 5, CON: 5, INT: 5, WIS: 5, CHA: 5 };
+        const R = RL(), st = (t.hr && t.hr.st) || {}, lv = Math.max(1, Math.round(Number(t.level) || 1));
         const cx = t.cx || { eq: [], ab: [], mg: [], bag: [], buff: [], acMod: 0, defMod: 0, gold: 0 };
         const scan = pat => {
             let sum = 0;
@@ -333,18 +337,12 @@
             }));
             return sum;
         };
-        const dexCk = ck(Number(st.DEX ?? 5), 'DEX');
-        const ac = Math.max(1, 10 + dexCk + scan('AC|DC') + (Number(cx.acMod) || 0));
-        let autoDef = 0;
-        if (Number(st.CON ?? 5) >= 15) autoDef += 2;
-        if (Number(st.DEX ?? 5) <= 0) autoDef -= 2;
-        const def = Math.max(0, scan('DEF|เกราะ') + autoDef + (Number(cx.defMod) || 0));
-        const str = Number(st.STR ?? 5);
-        let autoDmg = str <= 0 ? -3 : (str < 5 ? -1 : 0);
-        if (str >= 15) autoDmg += 3;
+        const ac = R.ac(st, lv, scan('AC|DC'), Number(cx.acMod) || 0);
+        const def = R.defParts(st, lv, scan('DEF|เกราะ'), Number(cx.defMod) || 0).def;
+        const ph = R.phys(st, lv);
         const tagDmg = scan('DMG|ดาเมจ|โจมตี');
-        const physDmg = bn(str) + bn(Number(st.DEX ?? 5)) + autoDmg + tagDmg;
-        const checkTotal = k => ck(Number(st[k] ?? 5), k) + scan(`${k}|เช็ก|CHECK`);
+        const physDmg = ph.stPart + ph.autoPart + tagDmg;
+        const checkTotal = k => R.check(k, Number(st[k] ?? R.stat.def)) + scan(`${k}|เช็ก|CHECK`);
         return { ac, def, physDmg, tagDmg, checkTotal };
     }
 
@@ -360,6 +358,10 @@
         send({ t: 'edit', id: t.id, patch });
     }
 
+    // แก้แอนิเมชันเด้ง 2 รอบ: ทอยเสร็จเราเล่นแอนิเมชันเองทันที แล้ว DM ส่งผลเดิมกลับมาให้ "ทุกคน" รวมถึงคนทอยด้วย
+    // จึงจำลายเซ็นของการทอยของเราไว้ แล้วข้ามแอนิเมชันตอนผลเดียวกันย้อนกลับมา (ประวัติทอยยังบันทึกตามปกติ)
+    const recentLocalRolls = [];
+    const rollSig = (dice, total) => (Array.isArray(dice) ? dice.map(d => Number(d.s) + ':' + Number(d.r)).join(',') : '') + '=' + Number(total);
     function playerRollAction(t, what, kind, diceSpec, mod, extraPatch) {
         const rollsOut = [], diceArr = [];
         let sum = 0;
@@ -373,6 +375,8 @@
         const label = `${t.name} · ${what}`;
         const text = `${what}: ${total}`;
         window.dispatchEvent(new CustomEvent('mapdd:roll', { detail: { dice: diceArr, label, text } }));
+        recentLocalRolls.push({ sig: rollSig(diceArr, total), t: Date.now() });
+        if (recentLocalRolls.length > 10) recentLocalRolls.shift();
         send({
             t: 'roll',
             entry: { tid: t.id, who: t.name, faction: t.faction || 'player', color: t.color, what, kind, dice: diceArr, mod, total },
@@ -405,7 +409,7 @@
         }
 
         const cb = calcCombat(t);
-        const st = (t.hr && t.hr.st) || { STR: 5, DEX: 5, CON: 5, INT: 5, WIS: 5, CHA: 5 };
+        const st = (t.hr && t.hr.st) || {};
         const cx = t.cx || { eq: [], ab: [], mg: [], bag: [], buff: [], gold: 0, acMod: 0, defMod: 0 };
 
         let h = '';
@@ -460,13 +464,13 @@
 
         // 2. ค่าสเตตัส STR-CHA
         h += `<div class="sec">
-            <h4>ค่าสเตตัส (กติกาในบ้าน)</h4>
+            <h4>ค่าสเตตัส (กฎ: ${esc(RL().activeName)})</h4>
             <div class="row3">
                 ${KEYS.map(k => {
-                    const v = Number(st[k] ?? 5), cVal = cb.checkTotal(k);
+                    const v = n0(st[k] ?? RL().stat.def), cVal = cb.checkTotal(k);
                     return `<div style="background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:5px;text-align:center">
                         <div style="font-size:10px;font-weight:700;color:#94a3b8">${k}</div>
-                        ${mine ? `<input type="number" class="inp" data-stat="${k}" value="${v}" min="-10" max="99" style="text-align:center;font-weight:800;padding:2px;margin:2px 0">`
+                        ${mine ? `<input type="number" class="inp" data-stat="${k}" value="${v}" min="${RL().stat.min}" max="${RL().stat.max}" style="text-align:center;font-weight:800;padding:2px;margin:2px 0">`
                                : `<div style="font-size:14px;font-weight:800;color:#fff;margin:2px 0">${v}</div>`}
                         ${mine ? `<button class="sbtn" data-rollck="${k}" style="width:100%;font-size:10px;color:#fcd34d;padding:3px">เช็ก ${sg(cVal)} 🎲</button>`
                                : `<div style="font-size:10px;color:#fcd34d">เช็ก ${sg(cVal)}</div>`}
@@ -550,7 +554,7 @@
         });
         body.querySelectorAll('[data-rollck]').forEach(b => b.onclick = () => {
             const k = b.dataset.rollck, mod = cb.checkTotal(k);
-            playerRollAction(t, `เช็ก ${k}`, 'check', [{ n: 1, s: 20 }], mod, null);
+            playerRollAction(t, `เช็ก ${k}`, 'check', [{ n: 1, s: RL().checkSides }], mod, null);
         });
         body.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
             const [l, i] = b.dataset.del.split(':');

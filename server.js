@@ -52,7 +52,7 @@ const rooms = new Map();
 const rFile = c => path.join(DATA_DIR, c + '.json');
 function saveRoom(r) {
     const o = { code: r.code, name: r.name, max: r.max, policy: r.policy, locked: r.locked, pwHash: r.pwHash,
-        dmKey: r.dmKey, created: r.created, dmSeen: r.dmSeen, players: r.players, owners: r.owners, state: r.state };
+        dmKey: r.dmKey, created: r.created, dmSeen: r.dmSeen, players: r.players, owners: r.owners, state: r.state, rules: r.rules || null };
     const tmp = rFile(r.code) + '.tmp';
     try { fs.writeFileSync(tmp, JSON.stringify(o)); fs.renameSync(tmp, rFile(r.code)); }
     catch (e) { try { fs.unlinkSync(tmp); } catch (_) { } console.error('saveRoom:', e.message); }
@@ -264,12 +264,33 @@ function onDisconnect(ws) {
     }
 }
 
+// ทำความสะอาดพรีเซตกฎที่ DM ส่งมา: จำกัดขนาด/ความลึก/ชนิดข้อมูล (สูตรจะถูกตรวจซ้ำที่เครื่องผู้เล่นก่อนใช้งานเสมอ)
+function rulesClean(v, depth) {
+    depth = depth || 0;
+    if (typeof v === 'string') return v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, 400);
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    if (typeof v === 'boolean') return v;
+    if (v == null || depth >= 5) return null;
+    if (Array.isArray(v)) return v.slice(0, 30).map(x => rulesClean(x, depth + 1));
+    if (typeof v === 'object') {
+        const o = {}; let n = 0;
+        for (const k of Object.keys(v)) {
+            if (RESERVED.has(k) || !/^[A-Za-z0-9_]{1,24}$/.test(k)) continue;
+            if (++n > 40) break;
+            o[k] = rulesClean(v[k], depth + 1);
+        }
+        return o;
+    }
+    return null;
+}
+
 function sendFullToPlayer(r, ws, pid) {
     const p = r.players[pid];
     send(ws, { t: 'joined', pid, token: p.token, room: roomInfo(r), players: pubPlayers(r), owners: r.owners });
     if (r.map) send(ws, { t: 'map', key: r.map.key, data: r.map.data });
     if (r.fog) send(ws, { t: 'fog', key: r.fog.key, cells: r.fog.cells });
     r.av.forEach((v, id) => send(ws, { t: 'av', id, key: v.key, data: v.data }));
+    if (r.rules) send(ws, { t: 'rules', rules: r.rules });
     if (r.state) send(ws, Object.assign({ t: 'state' }, r.state));
     if (r.rolls && r.rolls.length) send(ws, { t: 'rolls', list: r.rolls });
 }
@@ -294,7 +315,7 @@ function onText(ws, raw) {
             policy: m.policy === 'open' ? 'open' : 'approve', locked: false,
             pwHash: pw ? hashPw(pw) : '', dmKey: randHex(24),
             created: Date.now(), dmSeen: Date.now(), ownerIp: ws.ip,
-            players: {}, owners: {}, state: null, dm: ws, clients: new Map(), map: null, fog: null, av: new Map(), rolls: []
+            players: {}, owners: {}, state: null, rules: null, dm: ws, clients: new Map(), map: null, fog: null, av: new Map(), rolls: []
         };
         rooms.set(code, r); saveRoom(r);
         ws.room = r; ws.role = 'dm';
@@ -367,6 +388,11 @@ function onText(ws, raw) {
             }
             r.owners = next; saveRoom(r);
             bcast(r, { t: 'owners', owners: r.owners }, true);
+        } else if (t === 'rules') {
+            if (!m.rules || typeof m.rules !== 'object' || Array.isArray(m.rules) || jsonLen(m.rules) > 24 * 1024) return send(ws, { t: 'error', code: 'bad_rules', msg: 'ข้อมูลกฎใหญ่เกินกำหนด' });
+            r.rules = rulesClean(m.rules);
+            saveRoomSoon(r);
+            bcast(r, { t: 'rules', rules: r.rules }, true);
         } else if (t === 'settings') {
             if (typeof m.locked === 'boolean') r.locked = m.locked;
             if (m.policy === 'open' || m.policy === 'approve') r.policy = m.policy;
