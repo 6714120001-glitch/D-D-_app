@@ -127,7 +127,7 @@
         const canSeeSheet = pl || !!t.publicSheet;
         const o = { id: t.id, name: t.name, faction: t.faction || 'player', x: t.x, y: t.y, size: t.size || 1, color: t.color || '#10b981',
             emoji: t.emoji || '', av: t.avatar ? 1 : 0, cond: Array.isArray(t.conditions) ? t.conditions.slice(0, 6) : [],
-            canSee: canSeeSheet };
+            canSee: canSeeSheet, lockEdit: !!t.lockEdit };
         if (canSeeSheet) {
             o.hp = t.hp; o.maxHp = t.maxHp; o.mp = t.mp; o.maxMp = t.maxMp;
             o.ac = t.ac; o.baseAc = t.baseAc; o.cls = t.charClass || ''; o.lv = t.level || 1;
@@ -241,6 +241,7 @@
         if (!p || p.status !== 'approved') return;
         const ch = m.char;
         if (!ch || typeof ch !== 'object' || Array.isArray(ch)) return;
+        if (ownsLocked(m.pid)) return notice(m.pid, 'DM ล็อกตัวละครของคุณไว้ นำเข้าตัวละครใหม่ไม่ได้');
         if (Date.now() - (importAt[m.pid] || 0) < 10000) return toast('นำเข้าถี่เกินไป รอสักครู่');   // 1 ครั้ง / 10 วินาที / คน
         if (state.tokens.length >= MAX_TOKENS) return toast('หมุดบนกระดานเต็มแล้ว นำเข้าเพิ่มไม่ได้');
         importAt[m.pid] = Date.now();
@@ -294,9 +295,17 @@
         toast(`${txt(p.name, 24)} นำเข้าตัวละคร "${txt(t.name, 40)}" ลงกระดานแล้ว`);
     }
 
+    // ---------- ล็อกข้อมูลตัวละครของผู้เล่น (DM กดที่แผงหมุด) ----------
+    // ล็อกแล้วผู้เล่นแก้ไม่ได้: ชื่อ คลาส เลเวล สี รูป สเตตัส รายการอุปกรณ์/สกิล/เวท/บัฟ ค่าปรับ AC/DEF และนำเข้าตัวละครใหม่
+    // ยังทำได้: ปรับ HP/MP/เงิน, ทอยเต๋า/เช็ก, ใช้ไอเทมและสกิล (จำนวนของในกระเป๋าลดลงได้อย่างเดียว)
+    const notice = (pid, text) => send({ t: 'tell', pid, msg: { t: 'notice', text } });
+    const ownsLocked = pid => state.tokens.some(x => S.owners[x.id] === pid && x.lockEdit);
+    const LOCK_TEXT = 'DM ล็อกข้อมูลตัวละครนี้ไว้ แก้ส่วนนี้ไม่ได้';
+
     function applyPlayerAvatar(m) {
         if (S.owners[m.id] !== m.pid) return;
         const t = state.tokens.find(x => x.id === m.id);
+        if (t && t.lockEdit) { notice(m.pid, LOCK_TEXT); return; }
         if (!t || typeof m.data !== 'string' || !m.data.startsWith('data:image/')) return;
         const avatar = safeImg(m.data);
         if (!avatar) return;
@@ -318,6 +327,10 @@
         const t = state.tokens.find(x => x.id === m.id);
         if (!t || !m.patch || typeof m.patch !== 'object') return;
         const p = m.patch;
+        const locked = !!t.lockEdit; let blocked = false;
+        if (locked) {   // ตัดฟิลด์ "ตั้งค่า" ทิ้งก่อน เหลือแต่ฟิลด์ที่ใช้เล่น (HP/MP/สถานะ/เงิน/ใช้ของ)
+            ['name', 'charClass', 'level', 'color', 'emoji', 'st'].forEach(k => { if (p[k] != null) { delete p[k]; blocked = true; } });
+        }
         if (p.name != null) t.name = txt(p.name, 40) || t.name;
         if (p.charClass != null) t.charClass = txt(p.charClass, 40);
         if (p.level != null) { t.level = Math.max(1, Math.min(window.mapddRules.levelMax, Math.round(Number(p.level)) || 1)); if (window.mapddRecalcStats) window.mapddRecalcStats(t, true); }
@@ -337,13 +350,27 @@
         if (p.cx && typeof p.cx === 'object') {
             const c = window.mapddEnsureCx ? window.mapddEnsureCx(t) : (t.cx || {});
             ['eq', 'ab', 'mg', 'bag', 'buff'].forEach(l => {
-                if (Array.isArray(p.cx[l])) c[l] = cleanList(p.cx[l]);
+                if (!Array.isArray(p.cx[l])) return;
+                const nxt = cleanList(p.cx[l]);
+                if (!locked) { c[l] = nxt; return; }
+                // ล็อกอยู่: ยอมรับเฉพาะ "ใช้ของในกระเป๋า" = จำนวนและชื่อเท่าเดิม แต่ตัวเลขจำนวนลดลง
+                const cur = Array.isArray(c[l]) ? c[l] : [];
+                if (l !== 'bag' || nxt.length !== cur.length) { blocked = true; return; }
+                nxt.forEach((it, i) => {
+                    const o = cur[i]; if (!o) return;
+                    if (cleanObj(String(it.a ?? it.name ?? '')) !== cleanObj(String(o.a ?? o.name ?? ''))) { blocked = true; return; }
+                    const qk = o.q != null ? 'q' : (o.qty != null ? 'qty' : 'q');
+                    const oq = Number(o[qk] ?? 1) || 0, nq = Number(it.q ?? it.qty);
+                    if (Number.isFinite(nq) && nq >= 0 && nq < oq) o[qk] = Math.round(nq);
+                    else if (Number.isFinite(nq) && nq > oq) blocked = true;
+                });
             });
             if (p.cx.gold != null) c.gold = Math.max(0, Math.min(9999999, Math.round(Number(p.cx.gold)) || 0));
-            if (p.cx.acMod != null) c.acMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.acMod)) || 0));
-            if (p.cx.defMod != null) c.defMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.defMod)) || 0));
+            if (p.cx.acMod != null) { if (locked) blocked = true; else c.acMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.acMod)) || 0)); }
+            if (p.cx.defMod != null) { if (locked) blocked = true; else c.defMod = Math.max(-20, Math.min(50, Math.round(Number(p.cx.defMod)) || 0)); }
         }
         renderAll(); saveToLocalStorage();
+        if (blocked) { notice(m.pid, LOCK_TEXT); schedule(); }   // ส่งสถานะจริงกลับไปให้หน้าจอผู้เล่นคืนค่าที่พิมพ์ไว้
     }
 
     function applyPlayerRoll(m) {
@@ -409,7 +436,26 @@
     window.renderInspector = function () {
         origInspector.apply(this, arguments);
         const t = getSelectedToken();
-        if (!t || isPlayerTok(t)) return;
+        if (!t) return;
+        if (isPlayerTok(t)) {
+            if (!(S.active && room)) return;
+            const lk = !!t.lockEdit;
+            document.getElementById('inspectorContent').insertAdjacentHTML('afterbegin', `
+            <div class="bg-vtt-card border border-amber-500/40 rounded-2xl p-2.5 space-y-2" data-dm="1">
+                <div class="flex items-center justify-between gap-2">
+                    <div>
+                        <div class="text-[11px] font-bold text-amber-300">🔒 ล็อกข้อมูลตัวละคร (ผู้เล่นออนไลน์)</div>
+                        <div class="text-[10px] text-slate-400">${lk ? 'ผู้เล่นแก้ชื่อ/เลเวล/สเตตัส/ของ/สกิลไม่ได้ (ยังปรับ HP/MP ทอย และใช้ไอเทมได้)' : 'ผู้เล่นแก้ข้อมูลตัวละครของตัวเองได้'}</div>
+                    </div>
+                    <button data-lockedit="${esc(t.id)}" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold shrink-0 ${lk ? 'bg-amber-500 text-slate-950' : 'bg-vtt-bg border border-vtt-border text-slate-300 hover:bg-slate-800'}">${lk ? '🔒 ล็อกอยู่' : '🔓 ปลดล็อกอยู่'}</button>
+                </div>
+                <div class="flex gap-1.5">
+                    <button data-lockall="1" class="flex-1 py-1 rounded-lg text-[10px] font-semibold bg-vtt-bg border border-vtt-border text-slate-300 hover:bg-slate-800">🔒 ล็อกผู้เล่นทุกคน</button>
+                    <button data-lockall="0" class="flex-1 py-1 rounded-lg text-[10px] font-semibold bg-vtt-bg border border-vtt-border text-slate-300 hover:bg-slate-800">🔓 ปลดล็อกทุกคน</button>
+                </div>
+            </div>`);
+            return;
+        }
         const pub = !!t.publicSheet;
         document.getElementById('inspectorContent').insertAdjacentHTML('afterbegin', `
         <div class="bg-vtt-card border border-sky-500/40 rounded-2xl p-2.5 flex items-center justify-between gap-2" data-dm="1">
@@ -421,14 +467,36 @@
         </div>`);
     };
 
+    window.mapddToggleLockEdit = function (id) {
+        const t = state.tokens.find(x => x.id === id); if (!t) return;
+        t.lockEdit = !t.lockEdit;
+        saveToLocalStorage(); renderInspector(); schedule();
+        toast(t.lockEdit ? `ล็อกข้อมูลของ ${txt(t.name, 40)} แล้ว` : `ปลดล็อกข้อมูลของ ${txt(t.name, 40)} แล้ว`);
+    };
+    window.mapddSetLockAll = function (on) {
+        let n = 0; state.tokens.forEach(t => { if (isPlayerTok(t)) { t.lockEdit = !!on; n++; } });
+        saveToLocalStorage(); renderInspector(); schedule();
+        toast(on ? `ล็อกข้อมูลผู้เล่น ${n} ตัวแล้ว` : `ปลดล็อกข้อมูลผู้เล่น ${n} ตัวแล้ว`);
+    };
     document.addEventListener('click', e => {
-        const b = e.target.closest && e.target.closest('[data-pubsheet]');
-        if (b) window.mapddTogglePublicSheet(b.getAttribute('data-pubsheet'));
+        const q = sel => e.target.closest && e.target.closest(sel);
+        let b = q('[data-pubsheet]'); if (b) return window.mapddTogglePublicSheet(b.getAttribute('data-pubsheet'));
+        b = q('[data-lockedit]'); if (b) return window.mapddToggleLockEdit(b.getAttribute('data-lockedit'));
+        b = q('[data-lockall]'); if (b) return window.mapddSetLockAll(b.getAttribute('data-lockall') === '1');
     });
 
     // ---------- แผงห้อง ----------
     const DOT = { on: '#22c55e', connecting: '#f59e0b', off: '#ef4444' };
-    const link = () => location.origin + '/player.html?room=' + (S.code || '');
+    // DM เปิดหน้านี้ผ่าน http://localhost:3000 (โดเมนคงที่ ข้อมูลในเบราว์เซอร์ไม่หายเวลารีสตาร์ต) แต่ลิงก์เชิญต้องเป็นโดเมนสาธารณะของ Cloudflare
+    // ตัวเปิดโปรแกรมเขียนลิงก์ล่าสุดไว้ให้เซิร์ฟเวอร์ที่ /public-url (ตรวจรูปแบบอีกชั้นก่อนใช้)
+    let publicBase = '';
+    const loadPublicBase = () => fetch('/public-url', { cache: 'no-store' }).then(r => (r.ok ? r.text() : '')).then(t => {
+        t = String(t || '').trim();
+        const next = /^https:\/\/[a-z0-9-]{1,80}\.trycloudflare\.com$/.test(t) ? t : '';
+        if (next !== publicBase) { publicBase = next; try { if (typeof paint === 'function') paint(); } catch (e) { } }
+    }).catch(() => { });
+    loadPublicBase(); setInterval(loadPublicBase, 30000);
+    const link = () => (publicBase || location.origin) + '/player.html?room=' + (S.code || '');
     function paint() {
         const b = $('uiRoomBtn');
         if (b) b.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:9999px;margin-right:6px;background:${room ? DOT[st] : '#64748b'}"></span>ห้อง${room ? ' ' + esc(room.code) : ''}${roster.some(p => p.status === 'pending') ? ' ❗' : ''}`;

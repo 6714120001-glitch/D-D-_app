@@ -140,6 +140,13 @@ function handleHttp(req, res) {
     try { urlPath = decodeURIComponent((req.url || '/').split('?')[0]); }
     catch (e) { res.writeHead(400); return res.end(); }          // URL เสีย เช่น /%E0%A4%A  (เดิมทำให้เซิร์ฟเวอร์ crash)
     if (urlPath === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
+    if (urlPath === '/public-url') {   // ลิงก์สาธารณะปัจจุบัน (ตัวเปิดโปรแกรมเขียนไว้ใน data/public_url.txt) ให้หน้า DM ที่เปิดผ่าน localhost ใช้สร้างลิงก์เชิญผู้เล่น
+        try {
+            const t = fs.readFileSync(path.join(DATA_DIR, 'public_url.txt'), 'utf8').trim();
+            if (/^https:\/\/[a-z0-9-]{1,80}\.trycloudflare\.com$/.test(t)) { res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); return res.end(t); }
+        } catch (e) { }
+        res.writeHead(404); return res.end();
+    }
     const rel = urlPath === '/' ? 'lobby.html' : urlPath.replace(/^\/+/, '');
     if (!PUBLIC_FILES.has(rel)) { res.writeHead(404); return res.end(); }
     const ext = path.extname(rel).toLowerCase();
@@ -435,7 +442,7 @@ function onText(ws, raw) {
             bcast(r, { t: 'roll', entry: m.entry, dice: Array.isArray(m.dice) ? m.dice.slice(0, 12) : null, label: cleanStr(m.label, 80), text: cleanStr(m.text, 80) }, true);
         } else if (t === 'tell') {
             const c = r.clients.get(cleanId(m.pid));
-            if (c && m.msg && typeof m.msg === 'object' && m.msg.t === 'claimfail') send(c, { t: 'claimfail', text: cleanStr(m.msg.text, 120) });
+            if (c && m.msg && typeof m.msg === 'object' && (m.msg.t === 'claimfail' || m.msg.t === 'notice')) send(c, { t: m.msg.t, text: cleanStr(m.msg.text, 120) });
         } else if (t === 'close') {
             closeRoom(r, 'closed');
         }

@@ -241,6 +241,7 @@
                 break;
             case 'owners': owners = m.owners || {}; updateHdr(); if (!myTok() && !pickOpen) openPicker(false); break;
             case 'claimfail': toast(m.text || 'เลือกตัวละครไม่ได้'); openPicker(true); break;
+            case 'notice': toast(String(m.text || '').slice(0, 120)); break;
             case 'map':
                 mapKey = m.key || null;
                 if (!m.data) { mapImg = null; break; }
@@ -412,7 +413,12 @@
         const st = (t.hr && t.hr.st) || {};
         const cx = t.cx || { eq: [], ab: [], mg: [], bag: [], buff: [], gold: 0, acMod: 0, defMod: 0 };
 
+        const locked = mine && !!t.lockEdit;   // DM ล็อกข้อมูลตัวละครนี้
         let h = '';
+        if (locked) h += `<div class="sec" style="border-color:#f59e0b80;background:rgba(245,158,11,.08)">
+            <div style="font-size:12px;font-weight:700;color:#fbbf24">🔒 DM ล็อกข้อมูลตัวละครนี้ไว้</div>
+            <div style="font-size:11px;color:#cbd5e1;margin-top:3px">แก้ชื่อ เลเวล สเตตัส รูป และรายการอุปกรณ์/สกิล/บัฟไม่ได้ · ยังปรับ HP/MP เงิน ทอยเต๋า และใช้ไอเทมได้</div>
+        </div>`;
         // 1. ข้อมูลพื้นฐาน + HP/MP
         h += `<div class="sec">
             <h4>ข้อมูลตัวละคร & พลังชีวิต</h4>
@@ -526,6 +532,10 @@
 
         body.innerHTML = h;
         if (!mine) return;
+        if (locked) {   // ปิดช่องที่เป็น "การตั้งค่า" (DM ตรวจซ้ำอีกชั้นฝั่งเขา ปุ่มนี้แค่กันกดพลาด)
+            body.querySelectorAll('#shName,#shCls,#shLv,#shColor,#shAvFile,[data-stat],[data-del],#addCat,#addName,#addDesc,#addMp,#addN,#addS,#addU,#addCk,#addItemBtn').forEach(el => { el.disabled = true; el.style.opacity = '.45'; });
+            const avl = $('shAvFile') && $('shAvFile').closest('label'); if (avl) { avl.style.pointerEvents = 'none'; avl.style.opacity = '.45'; }
+        }
 
         // ผูกเหตุการณ์แก้ไขตัวละครตัวเอง
         $('shName').onchange = e => sendEdit(t, { name: e.target.value });
